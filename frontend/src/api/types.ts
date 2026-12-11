@@ -265,3 +265,14 @@ export interface Health {
   latest_run: string | null
   version: string
 }
+
+export type Role = 'admin' | 'analyst'
+
+export interface Token {
+  access_token: string
+  token_type: 'bearer'
+  /** Seconds until the token expires. */
+  expires_in: number
+  username: string
+  role: Role
+}

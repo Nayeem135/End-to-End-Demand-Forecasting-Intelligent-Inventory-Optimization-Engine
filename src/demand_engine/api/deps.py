@@ -1,4 +1,4 @@
-"""FastAPI dependencies: DB sessions, run resolution, shared services."""
+"""FastAPI dependencies: DB sessions, authentication, run resolution, shared services."""
 
 from __future__ import annotations
 
@@ -6,10 +6,19 @@ from collections.abc import Iterator
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, Query, Request, status
+from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 
+from demand_engine.api import accounts
 from demand_engine.api import repository as repo
+from demand_engine.api.db.models import User
+from demand_engine.api.retrain import RetrainRunner
+from demand_engine.api.security import InvalidTokenError, decode_access_token
 from demand_engine.api.simulation_service import SimulationService
+
+TOKEN_URL = "/api/auth/token"
+# auto_error=False: a missing token gets the same explicit 401 body as an invalid one.
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl=TOKEN_URL, auto_error=False)
 
 
 def get_session(request: Request) -> Iterator[Session]:
@@ -27,8 +36,55 @@ def get_simulation_service(request: Request) -> SimulationService:
     return service
 
 
+def get_retrain_runner(request: Request) -> RetrainRunner:
+    """Process-wide runner of background retraining jobs."""
+    runner: RetrainRunner = request.app.state.retrain
+    return runner
+
+
 SessionDep = Annotated[Session, Depends(get_session)]
 SimulationDep = Annotated[SimulationService, Depends(get_simulation_service)]
+RetrainDep = Annotated[RetrainRunner, Depends(get_retrain_runner)]
+
+
+def _unauthorized(detail: str) -> HTTPException:
+    return HTTPException(
+        status.HTTP_401_UNAUTHORIZED, detail, headers={"WWW-Authenticate": "Bearer"}
+    )
+
+
+def current_user(
+    request: Request,
+    session: SessionDep,
+    token: Annotated[str | None, Depends(oauth2_scheme)],
+) -> User:
+    """The active user identified by the bearer token (401 otherwise).
+
+    The user is reloaded on every request, so deactivation and role changes apply at once.
+    """
+    if token is None:
+        raise _unauthorized("not authenticated: log in at POST /api/auth/token")
+    try:
+        claims = decode_access_token(token, request.app.state.jwt_secret)
+    except InvalidTokenError as exc:
+        raise _unauthorized("invalid or expired token; log in again") from exc
+    user = accounts.get_user(session, claims.username)
+    if user is None or not user.is_active:
+        raise _unauthorized("account not found or disabled")
+    return user
+
+
+CurrentUser = Annotated[User, Depends(current_user)]
+
+
+def require_admin(user: CurrentUser) -> User:
+    """The current user if it has the admin role (403 otherwise)."""
+    if user.role != "admin":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "this action needs the admin role")
+    return user
+
+
+AdminUser = Annotated[User, Depends(require_admin)]
 
 
 def resolve_run_id(

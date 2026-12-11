@@ -9,6 +9,7 @@ tune        Optuna tuning of LightGBM (small budget) on the first validation fol
 db-upgrade  Apply database migrations.
 publish     Load the latest (or a given) run's artifacts into the database.
 run-all     ingest -> run -> db-upgrade -> publish.
+create-user Create an API account (prompts for the password).
 serve       Start the API (optionally serving the built dashboard).
 demo        No Docker needed: embedded PostgreSQL + migrate + publish + serve.
 """
@@ -16,6 +17,7 @@ demo        No Docker needed: embedded PostgreSQL + migrate + publish + serve.
 from __future__ import annotations
 
 import argparse
+import getpass
 import logging
 import os
 import subprocess
@@ -125,6 +127,31 @@ def _cmd_run_all(settings: Settings, args: argparse.Namespace) -> None:
     _cmd_db_upgrade(settings, args)
     args.run_id = None
     _cmd_publish(settings, args)
+
+
+def _cmd_create_user(settings: Settings, args: argparse.Namespace) -> None:
+    from pydantic import ValidationError
+
+    from demand_engine.api import accounts
+    from demand_engine.api.db.session import get_engine, session_factory
+    from demand_engine.api.repository import ConflictError
+    from demand_engine.api.schemas import UserCreate
+
+    password = getpass.getpass(f"Password for '{args.username}': ")
+    if getpass.getpass("Repeat the password: ") != password:
+        raise SystemExit("passwords do not match")
+    try:
+        user = UserCreate(username=args.username, password=password, role=args.role)
+    except ValidationError as exc:
+        problems = "; ".join(f"{e['loc'][0]}: {e['msg']}" for e in exc.errors())
+        raise SystemExit(f"invalid user: {problems}") from exc
+    db = settings.database
+    engine = get_engine(db.url, db.echo, db.connect_timeout)
+    with session_factory(engine)() as session:
+        try:
+            accounts.create_user(session, user.username, user.password, user.role)
+        except ConflictError as exc:
+            raise SystemExit(str(exc)) from exc
 
 
 def _cmd_serve(settings: Settings, args: argparse.Namespace) -> None:
@@ -244,6 +271,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("run-all", help="ingest, run, migrate and publish")
     p.add_argument("--no-publish", action="store_true", help="skip database steps")
     p.set_defaults(func=_cmd_run_all)
+
+    p = sub.add_parser("create-user", help="create an API account (prompts for the password)")
+    p.add_argument("username")
+    p.add_argument("--role", choices=["admin", "analyst"], default="analyst")
+    p.set_defaults(func=_cmd_create_user)
 
     for name, func in (("serve", _cmd_serve), ("demo", _cmd_demo)):
         p = sub.add_parser(name, help="start the API" if name == "serve" else "embedded-DB demo")

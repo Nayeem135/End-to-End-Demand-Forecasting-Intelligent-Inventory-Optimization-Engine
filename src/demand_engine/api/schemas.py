@@ -7,6 +7,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from demand_engine.config import MIN_PASSWORD_LENGTH
+
 
 class ORMModel(BaseModel):
     """Base for schemas populated from ORM objects."""
@@ -349,3 +351,63 @@ class Filters(BaseModel):
     categories: list[str]
     departments: list[str]
     demand_classes: list[str]
+
+
+Role = Literal["admin", "analyst"]
+USERNAME_PATTERN = r"^[A-Za-z0-9_.\-]+$"
+
+
+class Token(BaseModel):
+    """A bearer access token and who it belongs to."""
+
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    expires_in: int = Field(description="Seconds until the token expires.")
+    username: str
+    role: Role
+
+
+class UserOut(ORMModel):
+    """An API account (never includes the password hash)."""
+
+    username: str
+    role: Role
+    is_active: bool
+    created_at: datetime
+
+
+class UserCreate(BaseModel):
+    """A new API account (admin only)."""
+
+    username: str = Field(min_length=3, max_length=64, pattern=USERNAME_PATTERN)
+    password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=128)
+    role: Role = "analyst"
+
+
+class RetrainRequest(BaseModel):
+    """Options of a retraining job; omitted fields keep the API's configuration."""
+
+    n_items: int | None = Field(
+        default=None,
+        ge=1,
+        le=3049,
+        description=(
+            "Items to sample per store instead of DATA__N_ITEMS (e.g. 50 for a quick demo "
+            "retrain); the new run then covers only these items."
+        ),
+    )
+
+
+class JobOut(ORMModel):
+    """A background job and its outcome."""
+
+    id: int
+    kind: str
+    status: Literal["queued", "running", "succeeded", "failed"]
+    params: dict[str, int | None]
+    requested_by: str
+    created_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+    run_id: str | None = Field(description="Run published by a successful retraining job.")
+    message: str | None = Field(description="Outcome, or the end of the log on failure.")

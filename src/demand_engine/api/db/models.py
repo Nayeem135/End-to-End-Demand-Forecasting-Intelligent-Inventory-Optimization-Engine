@@ -1,6 +1,7 @@
 """ORM models. Every result table is scoped to a pipeline run (``run_id``).
 
-Deleting a run cascades to all of its rows, so old runs can be pruned safely.
+Deleting a run cascades to all of its rows, so old runs can be pruned safely. Two tables are
+not run-scoped: ``users`` (API accounts) and ``jobs`` (background retraining jobs).
 """
 
 from __future__ import annotations
@@ -8,7 +9,21 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any, ClassVar
 
-from sqlalchemy import JSON, Boolean, Date, DateTime, Float, ForeignKey, Integer, String, func
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    func,
+    text,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -249,3 +264,51 @@ class ShapLocalRow(RunScoped, Base):
     feature_value: Mapped[float | None] = mapped_column(
         Float
     )  # NaN feature (e.g. lag before launch)
+
+
+ROLES = ("admin", "analyst")
+JOB_STATUSES = ("queued", "running", "succeeded", "failed")
+ACTIVE_JOB_STATUSES = ("queued", "running")
+
+
+class User(Base):
+    """An API account. ``admin`` may manage users and retrain; ``analyst`` reads and simulates."""
+
+    __tablename__ = "users"
+    __table_args__ = (CheckConstraint("role IN ('admin', 'analyst')", name="ck_users_role"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    username: Mapped[str] = mapped_column(String(64), unique=True)
+    password_hash: Mapped[str] = mapped_column(String(255))
+    role: Mapped[str] = mapped_column(String(16))
+    is_active: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Job(Base):
+    """A background job (retraining: ``demand-engine run-all`` in a subprocess)."""
+
+    __tablename__ = "jobs"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('queued', 'running', 'succeeded', 'failed')", name="ck_jobs_status"
+        ),
+        # At most one queued or running job per kind, enforced by the database.
+        Index(
+            "uq_jobs_one_active_per_kind",
+            "kind",
+            unique=True,
+            postgresql_where=text("status IN ('queued', 'running')"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(16))
+    params: Mapped[dict[str, Any]]
+    requested_by: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    run_id: Mapped[str | None] = mapped_column(String(40))
+    message: Mapped[str | None] = mapped_column(Text)

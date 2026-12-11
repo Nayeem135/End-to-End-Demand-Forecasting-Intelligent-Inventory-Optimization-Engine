@@ -1,7 +1,10 @@
 import { lazy } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 
+import { AuthProvider } from './auth/AuthProvider'
+import { useAuth } from './auth/context'
 import { Layout } from './components/Layout'
+import { LoginPage } from './pages/LoginPage'
 
 // Pages are code-split so the first screen loads only what it needs.
 const OverviewPage = lazy(() => import('./pages/OverviewPage').then((m) => ({ default: m.OverviewPage })))
@@ -25,10 +28,18 @@ export function AppRoutes() {
   )
 }
 
+/** Every page needs a login; without a valid session the login screen is shown instead. */
+export function AuthGate() {
+  const { user } = useAuth()
+  return user ? <AppRoutes /> : <LoginPage />
+}
+
 export default function App() {
   return (
     <BrowserRouter>
-      <AppRoutes />
+      <AuthProvider>
+        <AuthGate />
+      </AuthProvider>
     </BrowserRouter>
   )
 }

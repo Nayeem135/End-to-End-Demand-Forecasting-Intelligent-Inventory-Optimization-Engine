@@ -20,6 +20,10 @@ class NotFoundError(LookupError):
     """Raised when a requested run or series does not exist."""
 
 
+class ConflictError(Exception):
+    """Raised when a write conflicts with the current state (duplicate user, active job)."""
+
+
 def latest_run_id(session: Session) -> str | None:
     """Most recent published run id, or ``None`` when the database is empty."""
     return session.execute(

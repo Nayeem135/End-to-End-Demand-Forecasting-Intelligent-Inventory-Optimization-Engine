@@ -37,7 +37,7 @@ inventory simulation live (what-if analysis, < 1 s for ~2,000 series).
 | `evaluation/` | Metrics, rolling-origin backtesting, SHAP | `metrics`, `backtest`, `explain` |
 | `optimization/` | Inventory maths, policies, simulator, scenarios, Monte Carlo, report | `formulas`, `uncertainty`, `policies`, `simulator`, `scenario`, `montecarlo`, `report` |
 | `pipelines/` | Orchestration, artifacts, MLflow, publishing, CLI | `ingest`, `forecasting`, `optimize`, `run_all`, `publish`, `cli` |
-| `api/` | FastAPI app, schemas, repository, live simulation | `main`, `routes`, `schemas`, `repository`, `simulation_service`, `db/` |
+| `api/` | FastAPI app, schemas, repository, live simulation, JWT auth, retraining jobs | `main`, `routes`, `auth_routes`, `job_routes`, `schemas`, `repository`, `accounts`, `security`, `retrain`, `simulation_service`, `db/` |
 
 Dependencies point one way: `api → pipelines → optimization/evaluation → models → features → data`.
 Numerical code (`optimization`, `evaluation.metrics`, `features`) is made of small pure
@@ -63,7 +63,17 @@ functions; I/O lives at the edges (`pipelines`, `api.repository`, `api.db`).
    memory; changing service level, lead time or costs recomputes safety stock, reorder
    points, EOQ and the full day-by-day simulation for every SKU-store. An integration test
    asserts that the API's re-simulation reproduces the pipeline's stored results exactly.
-6. **Runs anywhere.** `docker compose up` for the full stack; `demand-engine demo` for an
+6. **Authenticated, role-based API.** Every endpoint except `/api/health` and the login
+   needs a JWT bearer token (HS256). `analyst` reads results and runs what-ifs; `admin`
+   also creates users and retrains. Passwords are hashed with scrypt; the user is reloaded
+   on every request, so disabling an account takes effect immediately.
+7. **Retraining as a background job, outside the API process.** `POST /api/jobs/retrain`
+   records a job and runs `demand-engine run-all` in a subprocess that receives the API's
+   own settings; the API stays responsive and never imports LightGBM. A partial unique
+   index allows one queued or running job at a time; jobs interrupted by a restart are
+   marked failed at start-up. A successful job publishes a new run, which every endpoint
+   then serves.
+8. **Runs anywhere.** `docker compose up` for the full stack; `demand-engine demo` for an
    embedded PostgreSQL (no Docker); `demand-engine synthetic` for an offline dataset that
    mimics M5's file formats (also used by every test, so CI needs no download).
 
@@ -86,6 +96,10 @@ All result tables are keyed by `run_id` (first column of every composite primary
 | `policy_comparison_results` | run × replenishment rule × policy | KPIs per rule ((s, Q), (s, S), (R, S), newsvendor) |
 | `monte_carlo_results` | run × replication × policy | KPIs under random supplier lead times |
 | `feature_importance` / `shap_local` | run × feature (× series) | explainability |
+
+Two tables are not run-scoped: `users` (API accounts: username, scrypt hash, role,
+active flag) and `jobs` (background retraining: status, options, requester, timings,
+published run, outcome or end of the log).
 
 ## Quality gates
 

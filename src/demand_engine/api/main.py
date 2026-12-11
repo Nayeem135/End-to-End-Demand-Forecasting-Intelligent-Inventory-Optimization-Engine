@@ -6,22 +6,29 @@ Run with ``uvicorn demand_engine.api.main:create_app --factory`` or ``demand-eng
 from __future__ import annotations
 
 import logging
+import secrets
 import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy.exc import SQLAlchemyError
 
 from demand_engine import __version__
+from demand_engine.api import accounts, retrain
+from demand_engine.api.auth_routes import router as auth_router
 from demand_engine.api.db.session import get_engine, session_factory
-from demand_engine.api.repository import NotFoundError, latest_run_id
-from demand_engine.api.routes import router
+from demand_engine.api.deps import current_user, require_admin
+from demand_engine.api.job_routes import router as job_router
+from demand_engine.api.repository import ConflictError, NotFoundError, latest_run_id
+from demand_engine.api.retrain import RetrainRunner
+from demand_engine.api.routes import router, system_router
 from demand_engine.api.simulation_service import SimulationService
-from demand_engine.config import Settings, get_settings
+from demand_engine.config import AuthSettings, Settings, get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -36,8 +43,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        _prepare_database(app)
         threading.Thread(target=_warm_cache, args=(app,), daemon=True).start()
         yield
+        app.state.retrain.stop()
 
     app = FastAPI(
         lifespan=lifespan,
@@ -46,6 +55,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         description=(
             "Forecasts daily SKU-store demand (M5 / Walmart), converts forecasts into safety "
             "stock, reorder points and order quantities, and proves cost savings by simulation."
+            "\n\nEvery endpoint except `/api/health` and `/api/auth/token` needs a bearer token: "
+            "log in with **Authorize**. Analysts read results and run what-if simulations; "
+            "admins can also manage users and trigger retraining."
         ),
     )
     db = settings.database
@@ -54,6 +66,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.engine = engine
     app.state.session_factory = session_factory(engine)
     app.state.simulation = SimulationService()
+    app.state.retrain = RetrainRunner(app.state.session_factory)
+    app.state.jwt_secret = _jwt_secret(settings.auth)
 
     app.add_middleware(
         CORSMiddleware,
@@ -66,15 +80,62 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def not_found(_: Request, exc: NotFoundError) -> JSONResponse:
         return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"detail": str(exc)})
 
+    @app.exception_handler(ConflictError)
+    async def conflict(_: Request, exc: ConflictError) -> JSONResponse:
+        return JSONResponse(status_code=status.HTTP_409_CONFLICT, content={"detail": str(exc)})
+
     @app.exception_handler(ValueError)
     async def bad_value(_: Request, exc: ValueError) -> JSONResponse:
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, content={"detail": str(exc)}
         )
 
-    app.include_router(router)
+    app.include_router(system_router)
+    app.include_router(auth_router)
+    app.include_router(router, dependencies=[Depends(current_user)])
+    app.include_router(job_router, dependencies=[Depends(require_admin)])
     _mount_frontend(app, settings)
     return app
+
+
+def _jwt_secret(auth: AuthSettings) -> str:
+    """The configured signing key, or a random one for this process (with a warning)."""
+    if auth.secret_key is not None:
+        return auth.secret_key.get_secret_value()
+    logger.warning(
+        "AUTH__SECRET_KEY is not set: using a random signing key, so tokens stop working "
+        "when the API restarts. Set it in .env for anything beyond a local demo."
+    )
+    return secrets.token_urlsafe(32)
+
+
+def _prepare_database(app: FastAPI) -> None:
+    """Fail jobs a previous process left unfinished and create the configured admin.
+
+    Runs at start-up. If the database is unreachable or not migrated the API still starts
+    (``/api/health`` reports it) and the problem is logged with the fix.
+    """
+    auth: AuthSettings = app.state.settings.auth
+    try:
+        with app.state.session_factory() as session:
+            interrupted = retrain.fail_interrupted(session)
+            if interrupted:
+                logger.warning("Marked %d unfinished job(s) as interrupted", interrupted)
+            if auth.admin_password is None:
+                if not accounts.list_users(session):
+                    logger.warning(
+                        "No API users exist: set AUTH__ADMIN_PASSWORD or run "
+                        "'demand-engine create-user <name> --role admin'"
+                    )
+            elif accounts.ensure_admin(
+                session, auth.admin_username, auth.admin_password.get_secret_value()
+            ):
+                logger.info("Created admin '%s' from AUTH__ADMIN_PASSWORD", auth.admin_username)
+    except SQLAlchemyError:
+        logger.error(
+            "Database not ready for accounts and jobs (run 'demand-engine db-upgrade')",
+            exc_info=True,
+        )
 
 
 def _warm_cache(app: FastAPI) -> None:

@@ -99,3 +99,40 @@ def test_env_example_documents_the_defaults(
     example = Path(__file__).resolve().parents[2] / ".env.example"
     monkeypatch.chdir(tmp_path)
     assert Settings(_env_file=example) == Settings(_env_file=None)  # type: ignore[call-arg]
+
+
+def test_auth_defaults_and_validation(monkeypatch: pytest.MonkeyPatch) -> None:
+    auth = Settings(_env_file=None).auth  # type: ignore[call-arg]
+    assert auth.secret_key is None
+    assert auth.admin_password is None
+    assert (auth.admin_username, auth.token_minutes) == ("admin", 60)
+
+    monkeypatch.setenv("AUTH__SECRET_KEY", "")  # e.g. an unset variable in Compose
+    monkeypatch.setenv("AUTH__ADMIN_PASSWORD", "")
+    auth = Settings(_env_file=None).auth  # type: ignore[call-arg]
+    assert auth.secret_key is None
+    assert auth.admin_password is None
+
+    monkeypatch.setenv("AUTH__SECRET_KEY", "k" * 32)
+    monkeypatch.setenv("AUTH__ADMIN_PASSWORD", "long-enough")
+    auth = Settings(_env_file=None).auth  # type: ignore[call-arg]
+    assert auth.secret_key is not None
+    assert auth.secret_key.get_secret_value() == "k" * 32
+    assert "k" * 32 not in repr(auth)  # secrets are masked in logs and reprs
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "message"),
+    [
+        ("AUTH__SECRET_KEY", "too-short", "at least 32"),
+        ("AUTH__ADMIN_PASSWORD", "short", "at least 8"),
+        ("AUTH__ADMIN_USERNAME", "bad name", "pattern"),
+        ("AUTH__TOKEN_MINUTES", "0", "greater than or equal"),
+    ],
+)
+def test_invalid_auth_settings_rejected(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str, message: str
+) -> None:
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ValidationError, match=message):
+        Settings(_env_file=None)  # type: ignore[call-arg]

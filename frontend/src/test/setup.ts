@@ -9,6 +9,7 @@ configure({ asyncUtilTimeout: 5000 })
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  localStorage.clear() // no session leaks between tests
 })
 
 // Recharts' ResponsiveContainer needs ResizeObserver, which jsdom lacks.

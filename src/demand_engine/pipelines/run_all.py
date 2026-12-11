@@ -23,6 +23,7 @@ from demand_engine.types import cell
 logger = logging.getLogger(__name__)
 
 HISTORY_DAYS_FOR_CHARTS = 112
+NOT_RECORDED = {"database", "auth"}  # connection details and secrets stay out of artifacts
 
 
 def run_pipeline(df: pd.DataFrame, settings: Settings) -> RunArtifacts:
@@ -43,7 +44,7 @@ def run_pipeline(df: pd.DataFrame, settings: Settings) -> RunArtifacts:
         settings.paths.artifacts_dir / "mlflow",
     )
     with tracker.run(f"pipeline-{store.run_id}") as parent_id:
-        tracker.log_params(settings.model_dump(mode="json", exclude={"database"}))
+        tracker.log_params(settings.model_dump(mode="json", exclude=NOT_RECORDED))
         fc = run_forecasting(df, settings, tracker)
         opt = run_optimization(df, fc, settings)
         manifest = _save_artifacts(store, df, settings, fc, opt, parent_id)
@@ -158,7 +159,7 @@ def _save_artifacts(
         "baseline_model": fc.baseline,
         "headline": headline,
         "mlflow_run_id": mlflow_run_id,
-        "settings": settings.model_dump(mode="json", exclude={"database"}),
+        "settings": settings.model_dump(mode="json", exclude=NOT_RECORDED),
     }
     store.save_json("manifest", manifest)  # written last: marks the run as complete
     return manifest

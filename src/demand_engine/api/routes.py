@@ -1,4 +1,8 @@
-"""HTTP endpoints: validate input, call the repository or service, map results to schemas."""
+"""HTTP endpoints: validate input, call the repository or service, map results to schemas.
+
+``system_router`` (health) is public; the app factory mounts ``router`` (all results) behind
+login, so every endpoint below needs a valid bearer token (any role).
+"""
 
 from __future__ import annotations
 
@@ -53,13 +57,14 @@ from demand_engine.optimization.montecarlo import (
 from demand_engine.optimization.scenario import POLICY_NAMES, POLICY_VARIANTS
 
 router = APIRouter(prefix="/api")
+system_router = APIRouter(prefix="/api")
 
 UniqueId = Annotated[str, Path(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_\-]+$")]
 Page = Annotated[int, Query(ge=1)]
 PageSize = Annotated[int, Query(ge=1, le=200)]
 
 
-@router.get("/health", response_model=Health, tags=["system"])
+@system_router.get("/health", response_model=Health, tags=["system"])
 def health(session: SessionDep) -> Health:
     """Liveness and database connectivity."""
     try:

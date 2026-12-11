@@ -10,6 +10,10 @@ x-backend: &backend
     DATABASE__URL: postgresql+psycopg://demand:demand@db:5432/demand
     MLFLOW_TRACKING_URI: sqlite:////app/artifacts/mlflow.db
     LOG_LEVEL: INFO
+    # API login; set these in .env next to this file (see .env.example)
+    AUTH__SECRET_KEY: ${AUTH__SECRET_KEY:-}
+    AUTH__ADMIN_USERNAME: ${AUTH__ADMIN_USERNAME:-admin}
+    AUTH__ADMIN_PASSWORD: ${AUTH__ADMIN_PASSWORD:-}
   volumes:
     - ./data:/app/data
     - ./artifacts:/app/artifacts

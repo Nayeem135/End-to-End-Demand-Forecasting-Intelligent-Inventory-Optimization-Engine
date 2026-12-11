@@ -12,12 +12,14 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 State = Literal["CA", "TX", "WI"]
 PolicyType = Literal["sQ", "sS", "RS"]
 ServiceLevelMethod = Literal["target", "newsvendor"]
+MIN_SECRET_KEY_LENGTH = 32  # characters; HS256 keys shorter than the hash are brute-forceable
+MIN_PASSWORD_LENGTH = 8
 CONFORMAL_WINDOWS = 5  # calibration windows for conformal prediction intervals
 
 
@@ -192,6 +194,50 @@ class DatabaseSettings(BaseModel):
     )
 
 
+class AuthSettings(BaseModel):
+    """JWT authentication of the API (roles: admin, analyst)."""
+
+    secret_key: SecretStr | None = Field(
+        default=None,
+        description=(
+            "HS256 signing key (>= 32 characters). Unset = a random key per API process, so "
+            "tokens stop working when the API restarts."
+        ),
+    )
+    token_minutes: int = Field(
+        default=60, ge=1, le=1440, description="Lifetime of an access token in minutes."
+    )
+    admin_username: str = Field(
+        default="admin", min_length=3, max_length=64, pattern=r"^[A-Za-z0-9_.\-]+$"
+    )
+    admin_password: SecretStr | None = Field(
+        default=None,
+        description=(
+            "If set, the API creates this admin at start-up when no user of that name exists."
+        ),
+    )
+
+    @field_validator("secret_key", "admin_password", mode="before")
+    @classmethod
+    def _empty_is_unset(cls, value: object) -> object:
+        """Treat an empty value (e.g. ``AUTH__SECRET_KEY=`` in Compose) as not set."""
+        return None if value == "" else value
+
+    @field_validator("secret_key")
+    @classmethod
+    def _long_enough(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None and len(value.get_secret_value()) < MIN_SECRET_KEY_LENGTH:
+            raise ValueError(f"secret_key must have at least {MIN_SECRET_KEY_LENGTH} characters")
+        return value
+
+    @field_validator("admin_password")
+    @classmethod
+    def _strong_enough(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None and len(value.get_secret_value()) < MIN_PASSWORD_LENGTH:
+            raise ValueError(f"admin_password must have at least {MIN_PASSWORD_LENGTH} characters")
+        return value
+
+
 class ApiSettings(BaseModel):
     """HTTP service settings."""
 
@@ -231,6 +277,7 @@ class Settings(BaseSettings):
     monte_carlo: MonteCarloSettings = Field(default_factory=MonteCarloSettings)
     database: DatabaseSettings = Field(default_factory=DatabaseSettings)
     api: ApiSettings = Field(default_factory=ApiSettings)
+    auth: AuthSettings = Field(default_factory=AuthSettings)
 
     @model_validator(mode="after")
     def _check_consistency(self) -> Settings:

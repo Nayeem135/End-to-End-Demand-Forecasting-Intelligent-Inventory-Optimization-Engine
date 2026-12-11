@@ -29,6 +29,10 @@ def test_parser_lists_all_commands() -> None:
     parser = build_parser()
     for cmd in ["synthetic", "ingest", "run", "db-upgrade", "publish", "run-all", "serve", "demo"]:
         assert parser.parse_args([cmd]).command == cmd
+    args = parser.parse_args(["create-user", "carol"])
+    assert (args.command, args.username, args.role) == ("create-user", "carol", "analyst")
+    with pytest.raises(SystemExit):
+        parser.parse_args(["create-user", "carol", "--role", "root"])
 
 
 def test_parser_requires_a_command() -> None:
@@ -72,3 +76,22 @@ def test_embedded_postgres_gives_up_after_attempts(tmp_path: Path) -> None:
 
     with pytest.raises(subprocess.TimeoutExpired):
         start_embedded_postgres(tmp_path, never, attempts=2, delay_seconds=0, sleep=lambda _: None)
+
+
+def _passwords(monkeypatch: pytest.MonkeyPatch, *answers: str) -> None:
+    replies = iter(answers)
+    monkeypatch.setattr("demand_engine.pipelines.cli.getpass.getpass", lambda _: next(replies))
+
+
+def test_create_user_rejects_mismatch_and_invalid_input(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _passwords(monkeypatch, "first-password", "other-password")
+    with pytest.raises(SystemExit, match="do not match"):
+        main(["create-user", "carol"])
+    _passwords(monkeypatch, "short", "short")
+    with pytest.raises(SystemExit, match="password"):
+        main(["create-user", "carol"])
+    _passwords(monkeypatch, "long-enough-pw", "long-enough-pw")
+    with pytest.raises(SystemExit, match="username"):
+        main(["create-user", "no spaces allowed"])

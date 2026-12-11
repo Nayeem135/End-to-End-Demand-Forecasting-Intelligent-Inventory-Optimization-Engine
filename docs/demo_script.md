@@ -6,7 +6,10 @@
 uv run demand-engine demo          # embedded PostgreSQL + API + dashboard on :8000
 ```
 
-* Open `http://127.0.0.1:8000` (dashboard) and `http://127.0.0.1:8000/docs` (API) in two tabs.
+* `.env` must set `AUTH__ADMIN_PASSWORD` (and `AUTH__SECRET_KEY`); the log line "Created
+  admin 'admin'" or no "No API users exist" warning confirms a login is possible.
+* Open `http://127.0.0.1:8000` (dashboard) and `http://127.0.0.1:8000/docs` (API) in two
+  tabs and sign in to both (dashboard form; **Authorize** in the API docs).
 * Open `notebooks/02_results.ipynb` (already executed — no kernel needed to show it).
 * Open a terminal in the repo for the live test run.
 * **Fallback:** the pipeline results are stored as files in `artifacts/runs/<id>`; the demo
@@ -69,10 +72,13 @@ value by simulating 12 weeks of demand the models never saw."
 ## 7. Engineering — 1 min
 
 ```bash
-uv run pytest -q          # 200+ tests, incl. real PostgreSQL, in ~30 s
+uv run pytest -q -m "not integration"   # fast unit tests, a few seconds
+uv run pytest -q                          # all 370+ tests incl. real PostgreSQL, ~2 min
 ```
 
-* `mypy --strict`, ruff, 97 % coverage, GitHub Actions, Docker Compose, Alembic migrations.
+* `mypy --strict`, ruff, 98 % coverage, GitHub Actions, Docker Compose, Alembic migrations.
+* Security: JWT login with `admin` / `analyst` roles; retraining is an admin-only
+  background job (`POST /api/jobs/retrain`, polled at `GET /api/jobs/{id}`).
 * Highlight two tests: the **leakage test** (future values randomised → features unchanged)
   and the **what-if consistency test** (API re-simulation reproduces the pipeline exactly).
 
@@ -86,4 +92,5 @@ uv run pytest -q          # 200+ tests, incl. real PostgreSQL, in ~30 s
 | Why not deep learning? | M5 winners were LightGBM ensembles; on a laptop-sized subset trees train in ~90 s per fit, explain exactly (TreeSHAP) and need no GPU. |
 | Is the safety stock formula valid for intermittent demand? | It assumes roughly normal cumulative errors; cumulating over the lead time helps, and the bias term corrects systematic error. An empirical-quantile buffer is the natural extension (see limitations). |
 | What if supplier lead times vary? | The Monte Carlo study replays the test period 200 times with lead times ~ N(7, 2) days; every policy sees the same draws in a replication. ML is cheaper in 95.5 % of replications (mean 1.6 %). Both studies, and the (s, S), (R, S) and newsvendor variants, are on the Inventory page and in `inventory_report.md`. |
-| How would this go to production? | Schedule `run-all` weekly, publish to Postgres (already transactional + pruning), serve via the containers; MLflow tracks every run. |
+| How would this go to production? | Schedule `run-all` weekly (or an admin calls `POST /api/jobs/retrain`, which runs it as a background job), publish to Postgres (already transactional + pruning), serve via the containers; MLflow tracks every run. |
+| How is the API secured? | JWT bearer tokens (HS256, 60 min) from `POST /api/auth/token`; passwords hashed with scrypt; two roles — analysts read and simulate, admins also manage users and retrain. The account is re-checked on every request, so a disabled user is locked out at once. Integration tests cover 401/403 for every role. |

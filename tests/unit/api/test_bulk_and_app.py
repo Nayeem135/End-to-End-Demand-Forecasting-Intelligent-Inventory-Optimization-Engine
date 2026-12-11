@@ -68,8 +68,9 @@ def test_health_reports_degraded_without_database() -> None:
             url="postgresql+psycopg://x:y@127.0.0.1:1/none", connect_timeout=1
         )
     )
-    client = TestClient(create_app(settings))
-    body = client.get("/api/health").json()
+    with TestClient(create_app(settings)) as client:  # start-up survives the missing database
+        body = client.get("/api/health").json()
+        assert client.get("/api/overview").status_code == 401  # login still required
     assert body == {
         "status": "degraded",
         "database": False,

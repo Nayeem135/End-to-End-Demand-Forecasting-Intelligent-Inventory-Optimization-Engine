@@ -1,5 +1,7 @@
 """Integration fixtures: a real PostgreSQL, a full pipeline run on synthetic data, the API.
 
+The shared ``client`` is logged in as an analyst; ``admin_headers`` authorise admin calls.
+
 PostgreSQL comes from ``TEST_DATABASE_URL`` (CI service container) or, locally, from
 an embedded server started with the ``pgserver`` dev dependency.
 """
@@ -14,7 +16,9 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, create_engine
 
+from demand_engine.api import accounts
 from demand_engine.api.db.migrate import downgrade, upgrade
+from demand_engine.api.db.session import session_factory
 from demand_engine.api.main import create_app
 from demand_engine.config import (
     BacktestSettings,
@@ -35,6 +39,9 @@ pytestmark = pytest.mark.integration
 
 # pgserver logs from an atexit hook after pytest has closed its streams; keep it quiet.
 logging.getLogger("pgserver").setLevel(logging.WARNING)
+
+ANALYST = ("analyst1", "analyst-password")
+ADMIN = ("admin1", "admin-password")
 
 
 @pytest.fixture(scope="session")
@@ -97,7 +104,32 @@ def published(engine: Engine, pipeline_run: RunArtifacts) -> RunArtifacts:
 
 
 @pytest.fixture(scope="session")
-def client(integration_settings: Settings, published: RunArtifacts) -> Iterator[TestClient]:
-    """API client against the published run."""
+def users(engine: Engine) -> dict[str, tuple[str, str]]:
+    """One analyst and one admin account: role -> (username, password)."""
+    with session_factory(engine)() as session:
+        for role, (username, password) in (("analyst", ANALYST), ("admin", ADMIN)):
+            if accounts.get_user(session, username) is None:
+                accounts.create_user(session, username, password, role)
+    return {"analyst": ANALYST, "admin": ADMIN}
+
+
+def _bearer(client: TestClient, username: str, password: str) -> dict[str, str]:
+    response = client.post("/api/auth/token", data={"username": username, "password": password})
+    response.raise_for_status()
+    return {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+
+@pytest.fixture(scope="session")
+def client(
+    integration_settings: Settings, published: RunArtifacts, users: dict[str, tuple[str, str]]
+) -> Iterator[TestClient]:
+    """API client against the published run, logged in as an analyst."""
     with TestClient(create_app(integration_settings)) as c:
+        c.headers.update(_bearer(c, *users["analyst"]))
         yield c
+
+
+@pytest.fixture(scope="session")
+def admin_headers(client: TestClient, users: dict[str, tuple[str, str]]) -> dict[str, str]:
+    """``Authorization`` header of the admin account."""
+    return _bearer(client, *users["admin"])

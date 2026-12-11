@@ -16,9 +16,11 @@ import type {
   SeriesDetail,
   SeriesSimulation,
   ShapLocal,
+  Token,
   WhatIfParams,
   WhatIfResponse,
 } from './types'
+import { clearSession, loadSession } from '../auth/session'
 
 const API_BASE: string = import.meta.env.VITE_API_BASE ?? ''
 
@@ -45,25 +47,45 @@ export function buildQuery(params: Record<string, QueryValue>): string {
   return text ? `?${text}` : ''
 }
 
+async function errorOf(response: Response): Promise<ApiError> {
+  let detail = response.statusText
+  try {
+    const body: unknown = await response.json()
+    if (body && typeof body === 'object' && 'detail' in body) {
+      const d = (body as { detail: unknown }).detail
+      detail = typeof d === 'string' ? d : JSON.stringify(d)
+    }
+  } catch {
+    // keep statusText when the body is not JSON
+  }
+  return new ApiError(response.status, detail)
+}
+
+/** Authenticated JSON request; a 401 ends the session so the login screen appears. */
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const session = loadSession()
   const response = await fetch(`${API_BASE}${path}`, {
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(session ? { Authorization: `Bearer ${session.token}` } : {}),
+    },
     ...init,
   })
   if (!response.ok) {
-    let detail = response.statusText
-    try {
-      const body: unknown = await response.json()
-      if (body && typeof body === 'object' && 'detail' in body) {
-        const d = (body as { detail: unknown }).detail
-        detail = typeof d === 'string' ? d : JSON.stringify(d)
-      }
-    } catch {
-      // keep statusText when the body is not JSON
-    }
-    throw new ApiError(response.status, detail)
+    if (response.status === 401) clearSession()
+    throw await errorOf(response)
   }
   return (await response.json()) as T
+}
+
+/** Exchange credentials for a token (OAuth2 password form, as the API expects). */
+async function login(username: string, password: string): Promise<Token> {
+  const response = await fetch(`${API_BASE}/api/auth/token`, {
+    method: 'POST',
+    body: new URLSearchParams({ username, password }),
+  })
+  if (!response.ok) throw await errorOf(response)
+  return (await response.json()) as Token
 }
 
 export interface SeriesFilter {
@@ -78,6 +100,7 @@ export interface SeriesFilter {
 }
 
 export const api = {
+  login,
   health: () => request<Health>('/api/health'),
   overview: () => request<RunSummary>('/api/overview'),
   leaderboard: (split: 'validation' | 'test') =>

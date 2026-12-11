@@ -49,7 +49,7 @@ baseline."* Every number must be reproducible from one command.
 | Forecasting | `statsforecast` (baselines, ETS, Croston/TSB/ADIDA), LightGBM |
 | Explainability | SHAP (TreeExplainer on LightGBM) |
 | Tracking | MLflow (SQLite store `artifacts/mlflow.db`; UI via Compose profile `mlflow`) |
-| Backend | FastAPI, Pydantic v2, SQLAlchemy 2 (typed ORM), Alembic, PostgreSQL 16 |
+| Backend | FastAPI, Pydantic v2, SQLAlchemy 2 (typed ORM), Alembic, PostgreSQL 16, PyJWT (auth) |
 | Config | `pydantic-settings` (`.env` plus env vars, nested via `__`) |
 | Quality | pytest (+ pytest-cov), ruff (lint + format), mypy (strict) |
 | Frontend | React 19, TypeScript (strict), Vite, Tailwind CSS 4, Recharts, Vitest, oxlint |
@@ -79,7 +79,8 @@ baseline."* Every number must be reproducible from one command.
 │   ├── models/                   # base (Forecaster contract), statistical, lgbm, conformal, registry
 │   ├── evaluation/               # metrics, backtest (rolling origin), explain (SHAP)
 │   ├── optimization/             # formulas, uncertainty, policies, simulator, scenario, montecarlo, report
-│   ├── api/                      # main (app factory), routes, schemas, repository, simulation_service
+│   ├── api/                      # main (app factory), routes, auth_routes, job_routes, schemas, repository,
+│   │                             #   accounts, security (scrypt + JWT), retrain (background jobs), simulation_service
 │   │   └── db/                   # models, session, bulk (COPY), migrate, migrations/ (Alembic)
 │   └── pipelines/                # ingest, forecasting, optimize, run_all, artifacts, tracking, publish, cli
 ├── app/streamlit_app.py          # Streamlit dashboard over the latest run's artifacts
@@ -125,6 +126,13 @@ baseline."* Every number must be reproducible from one command.
   latest cut-off <= t; beyond its window a forecast repeats its final week.
 - **Fair comparison**: `ma_safety_stock` and `forecast_driven` are the identical policy fed
   with different forecasts; `rule_of_thumb` is the min/max baseline. Same demand, costs, start stock.
+- **Auth**: every API endpoint except `/api/health` and `/api/auth/token` needs a JWT (HS256,
+  `AUTH__SECRET_KEY`, default 60 min). Roles: `analyst` reads results and runs what-ifs;
+  `admin` also manages users and retrains. Passwords: scrypt. The user is reloaded per
+  request. First admin from `AUTH__ADMIN_PASSWORD` at start-up or `demand-engine create-user`.
+- **Retraining**: `POST /api/jobs/retrain` (admin) runs `demand-engine run-all` in a
+  subprocess with the API's own settings (never in the API process); one job at a time
+  (partial unique index on `jobs`); unfinished jobs are marked failed at start-up.
 - **API what-if** must reproduce the pipeline's stored results exactly at default
   parameters (integration test `test_what_if_default_reproduces_pipeline_exactly`).
 - **Seeds**: one global `SEED`, passed explicitly (subset sampling, LightGBM, training horizons).
@@ -164,6 +172,7 @@ uv run pytest -m "not integration"          # fast unit tests only
 uv run demand-engine synthetic              # offline synthetic M5-format data (if no Kaggle data)
 uv run demand-engine run-all --no-publish   # ingest + forecast + optimise + simulate (~13 min default)
 uv run demand-engine demo                   # embedded Postgres + migrate + publish + API (+ dashboard)
+uv run demand-engine create-user NAME --role analyst   # API account (prompts for the password)
 uv run demand-engine serve --dashboard frontend/dist   # API against DATABASE__URL
 docker compose up --build                   # db + api + dashboard (http://localhost:8080)
 cd frontend && npm run lint && npm run typecheck && npm test && npm run build
