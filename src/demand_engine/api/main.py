@@ -24,6 +24,7 @@ from demand_engine.api.auth_routes import router as auth_router
 from demand_engine.api.db.session import get_engine, session_factory
 from demand_engine.api.deps import current_user, require_admin
 from demand_engine.api.job_routes import router as job_router
+from demand_engine.api.neon_auth import NeonAuthVerifier
 from demand_engine.api.repository import ConflictError, NotFoundError, latest_run_id
 from demand_engine.api.retrain import RetrainRunner
 from demand_engine.api.routes import router, system_router
@@ -55,9 +56,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         description=(
             "Forecasts daily SKU-store demand (M5 / Walmart), converts forecasts into safety "
             "stock, reorder points and order quantities, and proves cost savings by simulation."
-            "\n\nEvery endpoint except `/api/health` and `/api/auth/token` needs a bearer token: "
-            "log in with **Authorize**. Analysts read results and run what-if simulations; "
-            "admins can also manage users and trigger retraining."
+            "\n\nEvery endpoint except `/api/health`, `/api/auth/token` and `/api/auth/config` "
+            "needs a bearer token: log in with **Authorize**. Analysts read results and run "
+            "what-if simulations; admins can also manage users and trigger retraining. When "
+            "Neon Auth is configured, people who sign up there use their Neon token and are "
+            "analysts."
         ),
     )
     db = settings.database
@@ -68,6 +71,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.simulation = SimulationService()
     app.state.retrain = RetrainRunner(app.state.session_factory)
     app.state.jwt_secret = _jwt_secret(settings.auth)
+    neon_url = settings.auth.neon_auth_url
+    app.state.neon_auth = NeonAuthVerifier(neon_url) if neon_url is not None else None
+    if neon_url is not None:
+        logger.info("Neon Auth sign-up enabled (new accounts are analysts)")
 
     app.add_middleware(
         CORSMiddleware,

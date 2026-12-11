@@ -15,6 +15,14 @@ describe('session store', () => {
     expect(localStorage.getItem(SESSION_KEY)).toBeNull() // expired entries are removed
   })
 
+  it('keeps a Neon session after its short token expires (it is renewed on use)', () => {
+    const neon: Session = { ...SESSION, neonAuthUrl: 'https://auth.example.test/neondb/auth' }
+    saveSession(neon)
+    expect(loadSession(5_000)).toEqual(neon)
+    localStorage.setItem(SESSION_KEY, JSON.stringify({ ...SESSION, neonAuthUrl: 42 }))
+    expect(loadSession(0)).toBeNull()
+  })
+
   it('treats corrupt or foreign entries as logged out', () => {
     localStorage.setItem(SESSION_KEY, '{not json')
     expect(loadSession(0)).toBeNull()

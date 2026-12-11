@@ -5,6 +5,7 @@ from pydantic import ValidationError
 
 from demand_engine.config import (
     BacktestSettings,
+    DatabaseSettings,
     LightGBMSettings,
     ModelSettings,
     Settings,
@@ -128,6 +129,7 @@ def test_auth_defaults_and_validation(monkeypatch: pytest.MonkeyPatch) -> None:
         ("AUTH__ADMIN_PASSWORD", "short", "at least 8"),
         ("AUTH__ADMIN_USERNAME", "bad name", "pattern"),
         ("AUTH__TOKEN_MINUTES", "0", "greater than or equal"),
+        ("AUTH__NEON_AUTH_URL", "http://auth.example.test/neondb/auth", "https://"),
     ],
 )
 def test_invalid_auth_settings_rejected(
@@ -136,3 +138,27 @@ def test_invalid_auth_settings_rejected(
     monkeypatch.setenv(name, value)
     with pytest.raises(ValidationError, match=message):
         Settings(_env_file=None)  # type: ignore[call-arg]
+
+
+def test_neon_auth_url_is_optional(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert Settings(_env_file=None).auth.neon_auth_url is None  # type: ignore[call-arg]
+    monkeypatch.setenv("AUTH__NEON_AUTH_URL", "")
+    assert Settings(_env_file=None).auth.neon_auth_url is None  # type: ignore[call-arg]
+    monkeypatch.setenv("AUTH__NEON_AUTH_URL", "https://auth.example.test/neondb/auth/")
+    auth = Settings(_env_file=None).auth  # type: ignore[call-arg]
+    assert auth.neon_auth_url == "https://auth.example.test/neondb/auth"
+
+
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [
+        (
+            "postgresql://u:p@ep-x-pooler.neon.tech/neondb?sslmode=require",
+            "postgresql+psycopg://u:p@ep-x-pooler.neon.tech/neondb?sslmode=require",
+        ),
+        ("postgres://u:p@host/db", "postgresql+psycopg://u:p@host/db"),
+        ("postgresql+psycopg://u:p@host/db", "postgresql+psycopg://u:p@host/db"),
+    ],
+)
+def test_plain_postgres_urls_get_the_psycopg_driver(given: str, expected: str) -> None:
+    assert DatabaseSettings(url=given).url == expected

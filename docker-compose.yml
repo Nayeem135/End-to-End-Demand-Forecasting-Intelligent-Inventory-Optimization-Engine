@@ -14,6 +14,7 @@ x-backend: &backend
     AUTH__SECRET_KEY: ${AUTH__SECRET_KEY:-}
     AUTH__ADMIN_USERNAME: ${AUTH__ADMIN_USERNAME:-admin}
     AUTH__ADMIN_PASSWORD: ${AUTH__ADMIN_PASSWORD:-}
+    AUTH__NEON_AUTH_URL: ${AUTH__NEON_AUTH_URL:-}
   volumes:
     - ./data:/app/data
     - ./artifacts:/app/artifacts

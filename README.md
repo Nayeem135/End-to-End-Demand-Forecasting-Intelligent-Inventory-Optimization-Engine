@@ -126,7 +126,7 @@ same two studies, computed with the same functions as the pipeline report
 | **Models** | naive, seasonal naive, moving average, Croston, TSB, ETS (statsforecast, conformal intervals); global LightGBM (Tweedie + quantiles) |
 | **Evaluation** | rolling-origin backtesting (3 validation + 3 test windows), WRMSSE, RMSSE, MAE, bias, pinball, coverage; SHAP; MLflow tracking |
 | **Optimisation** | bias-corrected safety stock from measured lead-time errors, reorder points that follow the daily forecast, EOQ, (s, Q) / (s, S) / (R, S) rules, newsvendor service levels, vectorised lost-sales simulator, Monte Carlo over random lead times, service-level sensitivity |
-| **Serving** | PostgreSQL + SQLAlchemy 2 + Alembic, bulk `COPY` publishing, FastAPI with live what-if (< 1 s for ~2,000 series), JWT login with admin / analyst roles, retraining as a background job |
+| **Serving** | PostgreSQL (local or Neon) + SQLAlchemy 2 + Alembic, bulk `COPY` publishing, FastAPI with live what-if (< 1 s for ~2,000 series), JWT login with admin / analyst roles, optional email sign-up with Neon Auth, retraining as a background job |
 | **Dashboards** | React 19 + TypeScript + Tailwind + Recharts (overview, forecast explorer, inventory, what-if, models) and a Streamlit app over the same results |
 | **Engineering** | `mypy --strict`, ruff, 300+ tests incl. real-PostgreSQL integration, 98 % coverage, Docker Compose, GitHub Actions |
 
@@ -170,10 +170,35 @@ docker compose --profile pipeline run --rm pipeline   # run the pipeline + publi
 make docker-up    # Postgres + API + dashboard (http://localhost:8080) + MLflow (http://localhost:5000)
 ```
 
+### Option C — Neon (cloud database and email sign-up)
+
+The repository is linked to a Neon project (`neon.ts`). `neon deploy` turns on Neon Auth
+and writes the connection details to `.env.local`, which git ignores. Two settings in `.env`
+use them, and each works without the other:
+
+```bash
+# .env
+DATABASE__URL=<DATABASE_URL_UNPOOLED from .env.local>   # postgresql://… works as is
+AUTH__NEON_AUTH_URL=<NEON_AUTH_BASE_URL from .env.local>
+```
+
+```bash
+uv run demand-engine db-upgrade && uv run demand-engine publish   # once: tables + latest run on Neon
+uv run demand-engine serve --dashboard frontend/dist              # http://127.0.0.1:8000
+```
+
+With `AUTH__NEON_AUTH_URL` set, the sign-in card gains a **Create account** tab. Neon Auth
+stores the email and password. The API checks Neon's tokens against Neon's public keys and
+gives each new account the `analyst` role. An admin can disable those accounts like any
+other. Usernames and passwords keep working without the internet, and `make run` /
+`demand-engine demo` still use the embedded PostgreSQL.
+
 ### API access
 
 Log in at `POST /api/auth/token` (or **Authorize** in http://127.0.0.1:8000/docs) and send
-the token as `Authorization: Bearer <token>`. Only `/api/health` and the login are public.
+the token as `Authorization: Bearer <token>`. Only `/api/health`, the login and
+`/api/auth/config` (is email sign-up on?) are public. With [Neon Auth](#option-c--neon-cloud-database-and-email-sign-up)
+on, a token from Neon's SDK works as well.
 
 | Role | Can |
 |---|---|

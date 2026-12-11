@@ -1,19 +1,15 @@
-import { useState, type FormEvent, type ReactNode } from 'react'
+import { useState, type FormEvent } from 'react'
 
 import { useAuth } from '../auth/context'
+import { ERROR_CLASS, INPUT_CLASS, LABEL_CLASS, SUBMIT_CLASS } from './formStyles'
 
-/** Username/password form; on success the session changes and the app re-renders signed in. */
-export function LoginForm({
-  heading,
-  footer,
-  className = '',
-}: {
-  heading?: ReactNode
-  footer?: ReactNode
-  className?: string
-}) {
-  const { login } = useAuth()
-  const [username, setUsername] = useState('')
+/**
+ * Sign-in form. A username goes to the API's own login; an email (when Neon sign-up is
+ * on) to Neon Auth. On success the session changes and the app re-renders signed in.
+ */
+export function LoginForm({ neonAuthUrl }: { neonAuthUrl: string | null }) {
+  const { login, loginWithEmail } = useAuth()
+  const [identifier, setIdentifier] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -22,35 +18,32 @@ export function LoginForm({
     event.preventDefault()
     setBusy(true)
     setError(null)
+    const name = identifier.trim()
     try {
-      await login(username.trim(), password)
+      if (!name.includes('@')) await login(name, password)
+      else if (neonAuthUrl === null) throw new Error('email sign-in is not enabled here; use your username')
+      else await loginWithEmail(neonAuthUrl, name, password)
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err))
       setBusy(false)
     }
   }
 
-  const input =
-    'mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none'
   return (
-    <form
-      onSubmit={(event) => void submit(event)}
-      className={`rounded-xl border border-slate-200 bg-white p-6 shadow-sm ${className}`}
-    >
-      {heading}
-      <label className="mt-5 block text-sm font-medium text-slate-700" htmlFor="username">
-        Username
+    <form onSubmit={(event) => void submit(event)}>
+      <label className={LABEL_CLASS} htmlFor="username">
+        {neonAuthUrl === null ? 'Username' : 'Username or email'}
       </label>
       <input
         id="username"
         autoComplete="username"
         required
-        placeholder="e.g. analyst"
-        value={username}
-        onChange={(e) => setUsername(e.target.value)}
-        className={input}
+        placeholder={neonAuthUrl === null ? 'e.g. analyst' : 'e.g. analyst or you@example.com'}
+        value={identifier}
+        onChange={(e) => setIdentifier(e.target.value)}
+        className={INPUT_CLASS}
       />
-      <label className="mt-4 block text-sm font-medium text-slate-700" htmlFor="password">
+      <label className={LABEL_CLASS} htmlFor="password">
         Password
       </label>
       <input
@@ -60,21 +53,16 @@ export function LoginForm({
         required
         value={password}
         onChange={(e) => setPassword(e.target.value)}
-        className={input}
+        className={INPUT_CLASS}
       />
       {error && (
-        <p role="alert" className="mt-4 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">
+        <p role="alert" className={ERROR_CLASS}>
           {error}
         </p>
       )}
-      <button
-        type="submit"
-        disabled={busy}
-        className="mt-6 w-full rounded-lg bg-indigo-600 px-3 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-500 disabled:opacity-60"
-      >
+      <button type="submit" disabled={busy} className={SUBMIT_CLASS}>
         {busy ? 'Signing in…' : 'Sign in'}
       </button>
-      {footer}
     </form>
   )
 }

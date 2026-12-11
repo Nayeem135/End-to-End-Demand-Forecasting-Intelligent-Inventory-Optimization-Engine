@@ -1,4 +1,4 @@
-"""Authentication endpoints: log in for a JWT, inspect the current user, manage users."""
+"""Authentication endpoints: log in for a JWT, sign-in options, the current user, users."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from fastapi.security import OAuth2PasswordRequestForm
 
 from demand_engine.api import accounts
 from demand_engine.api.deps import AdminUser, CurrentUser, SessionDep
-from demand_engine.api.schemas import Token, UserCreate, UserOut
+from demand_engine.api.schemas import AuthConfig, Token, UserCreate, UserOut
 from demand_engine.api.security import Role, create_access_token
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -33,6 +33,12 @@ def login(
     role = cast(Role, user.role)  # the database only admits valid roles (ck_users_role)
     token = create_access_token(user.username, role, request.app.state.jwt_secret, minutes)
     return Token(access_token=token, expires_in=minutes * 60, username=user.username, role=role)
+
+
+@router.get("/config", response_model=AuthConfig)
+def auth_config(request: Request) -> AuthConfig:
+    """Public: how the dashboard can sign people in (the Neon Auth URL if sign-up is on)."""
+    return AuthConfig(neon_auth_url=request.app.state.settings.auth.neon_auth_url)
 
 
 @router.get("/me", response_model=UserOut)

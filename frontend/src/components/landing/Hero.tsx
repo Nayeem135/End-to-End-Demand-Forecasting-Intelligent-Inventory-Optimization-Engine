@@ -1,27 +1,17 @@
 import { Link } from 'react-router-dom'
 
 import { useAuth, type AuthUser } from '../../auth/context'
-import { LoginForm } from '../LoginForm'
+import { AuthPanel } from '../AuthPanel'
 import { DASHBOARD_LINKS, HERO_STATS } from './content'
 import { Icon } from './Icon'
 import { HeroBackdrop } from './Illustrations'
 
 function SignInCard() {
   return (
-    <LoginForm
+    <AuthPanel
       className="border-0 shadow-2xl shadow-indigo-950/40"
-      heading={
-        <>
-          <p className="text-xl font-semibold text-slate-900">Sign in to the dashboard</p>
-          <p className="mt-1 text-sm text-slate-500">Use the analyst or admin account you were given.</p>
-        </>
-      }
-      footer={
-        <p className="mt-4 text-center text-xs text-slate-500">
-          No account yet? An admin creates one with{' '}
-          <code className="rounded bg-slate-100 px-1 py-0.5 text-slate-700">demand-engine create-user</code>
-        </p>
-      }
+      title="Sign in to the dashboard"
+      subtitle="Use your analyst or admin account."
     />
   )
 }

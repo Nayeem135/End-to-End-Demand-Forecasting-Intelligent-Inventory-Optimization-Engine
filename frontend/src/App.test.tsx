@@ -42,8 +42,8 @@ describe('login', () => {
   })
 
   it('shows the API message when the credentials are wrong', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ detail: 'incorrect username or password' }), { status: 401 }),
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() =>
+      Promise.resolve(new Response(JSON.stringify({ detail: 'incorrect username or password' }), { status: 401 })),
     )
     renderApp()
     signIn('ana', 'wrong')

@@ -374,6 +374,17 @@ class UserOut(ORMModel):
     role: Role
     is_active: bool
     created_at: datetime
+    provider: Literal["local", "neon"] = Field(
+        description="'local': password kept by this API; 'neon': signed up with Neon Auth."
+    )
+
+
+class AuthConfig(BaseModel):
+    """Public sign-in options for the dashboard."""
+
+    neon_auth_url: str | None = Field(
+        description="Neon Auth URL when email sign-up is enabled, else null."
+    )
 
 
 class UserCreate(BaseModel):

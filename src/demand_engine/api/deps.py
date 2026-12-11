@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from demand_engine.api import accounts
 from demand_engine.api import repository as repo
 from demand_engine.api.db.models import User
+from demand_engine.api.neon_auth import NeonAuthUnavailableError, NeonAuthVerifier, is_neon_token
 from demand_engine.api.retrain import RetrainRunner
 from demand_engine.api.security import InvalidTokenError, decode_access_token
 from demand_engine.api.simulation_service import SimulationService
@@ -53,6 +54,20 @@ def _unauthorized(detail: str) -> HTTPException:
     )
 
 
+def _neon_account(session: Session, verifier: NeonAuthVerifier, token: str) -> User:
+    """The account of a verified Neon Auth token (created as an analyst on first use)."""
+    try:
+        identity = verifier.verify(token)
+    except InvalidTokenError as exc:
+        raise _unauthorized("invalid or expired token; log in again") from exc
+    except NeonAuthUnavailableError as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "cannot reach Neon Auth to check the sign-in; try again shortly",
+        ) from exc
+    return accounts.neon_user(session, identity.user_id, identity.email)
+
+
 def current_user(
     request: Request,
     session: SessionDep,
@@ -60,10 +75,18 @@ def current_user(
 ) -> User:
     """The active user identified by the bearer token (401 otherwise).
 
-    The user is reloaded on every request, so deactivation and role changes apply at once.
+    The token is either this API's own (HS256, from ``POST /api/auth/token``) or, when
+    Neon Auth is configured, a Neon Auth JWT of someone who signed up there. The user is
+    reloaded on every request, so deactivation and role changes apply at once.
     """
     if token is None:
         raise _unauthorized("not authenticated: log in at POST /api/auth/token")
+    verifier: NeonAuthVerifier | None = request.app.state.neon_auth
+    if verifier is not None and is_neon_token(token):
+        account = _neon_account(session, verifier, token)
+        if not account.is_active:
+            raise _unauthorized("account not found or disabled")
+        return account
     try:
         claims = decode_access_token(token, request.app.state.jwt_secret)
     except InvalidTokenError as exc:

@@ -11,6 +11,9 @@ artifacts
 mlruns
 mlflow.db
 .env
+.env.*
+.neon
+node_modules
 frontend
 notebooks
 tests

@@ -276,3 +276,16 @@ export interface Token {
   username: string
   role: Role
 }
+
+export interface UserOut {
+  username: string
+  role: Role
+  is_active: boolean
+  created_at: string
+  provider: 'local' | 'neon'
+}
+
+export interface AuthConfig {
+  /** Neon Auth URL when email sign-up is enabled, else null. */
+  neon_auth_url: string | null
+}

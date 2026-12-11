@@ -244,7 +244,7 @@ export const TECH: TechGroup[] = [
   { icon: 'database', title: 'Data', tools: 'pandas · pyarrow · pandera' },
   { icon: 'trend', title: 'Forecasting', tools: 'statsforecast · LightGBM' },
   { icon: 'sparkle', title: 'Explain & track', tools: 'SHAP · MLflow · Optuna' },
-  { icon: 'server', title: 'Backend', tools: 'FastAPI · PostgreSQL · SQLAlchemy' },
+  { icon: 'server', title: 'Backend', tools: 'FastAPI · PostgreSQL / Neon · SQLAlchemy' },
   { icon: 'chart', title: 'Dashboard', tools: 'React · TypeScript · Recharts' },
   { icon: 'code', title: 'Delivery', tools: 'Docker · GitHub Actions · pytest' },
 ]
@@ -253,7 +253,7 @@ export const ENGINEERING = [
   'One command runs everything: ingest → forecast → optimise → simulate',
   'Fixed seeds: the same configuration gives the same numbers',
   'Strict typing and hundreds of automated tests, run by CI on every push',
-  'Sign-in with analyst and admin roles; admins retrain in the background',
+  'Analyst and admin roles, optional email sign-up with Neon Auth, background retraining',
 ]
 
 export const FAQ = [
@@ -275,7 +275,7 @@ export const FAQ = [
   },
   {
     q: 'Who can do what?',
-    a: 'Analysts read every result and run what-if scenarios. Admins can also create accounts and retrain the whole pipeline as a background job.',
+    a: 'Analysts read every result and run what-if scenarios; when email sign-up is on, anyone can become one by creating an account with their email (Neon Auth). Admins can also create accounts and retrain the whole pipeline as a background job.',
   },
   {
     q: 'How do I reproduce the results?',

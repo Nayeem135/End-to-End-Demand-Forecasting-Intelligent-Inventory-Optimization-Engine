@@ -21,6 +21,9 @@ ServiceLevelMethod = Literal["target", "newsvendor"]
 MIN_SECRET_KEY_LENGTH = 32  # characters; HS256 keys shorter than the hash are brute-forceable
 MIN_PASSWORD_LENGTH = 8
 CONFORMAL_WINDOWS = 5  # calibration windows for conformal prediction intervals
+# Plain PostgreSQL URL schemes (as Neon and most hosts print them) and the driver we use.
+PLAIN_POSTGRES_SCHEMES = ("postgresql://", "postgres://")
+PSYCOPG_SCHEME = "postgresql+psycopg://"
 
 
 class PathsSettings(BaseModel):
@@ -187,11 +190,26 @@ class MonteCarloSettings(BaseModel):
 class DatabaseSettings(BaseModel):
     """Relational store for published results."""
 
-    url: str = "postgresql+psycopg://demand:demand@localhost:5432/demand"
+    url: str = Field(
+        default="postgresql+psycopg://demand:demand@localhost:5432/demand",
+        description=(
+            "SQLAlchemy URL; a plain postgresql:// URL (e.g. Neon's DATABASE_URL) gets the "
+            "psycopg driver."
+        ),
+    )
     echo: bool = False
     connect_timeout: int = Field(
         default=5, ge=1, description="Seconds before a connection attempt fails."
     )
+
+    @field_validator("url")
+    @classmethod
+    def _psycopg_driver(cls, value: str) -> str:
+        """Select the psycopg driver for a plain ``postgresql://`` / ``postgres://`` URL."""
+        for scheme in PLAIN_POSTGRES_SCHEMES:
+            if value.startswith(scheme):
+                return PSYCOPG_SCHEME + value[len(scheme) :]
+        return value
 
 
 class AuthSettings(BaseModel):
@@ -216,12 +234,30 @@ class AuthSettings(BaseModel):
             "If set, the API creates this admin at start-up when no user of that name exists."
         ),
     )
+    neon_auth_url: str | None = Field(
+        default=None,
+        description=(
+            "Neon Auth URL of the branch (NEON_AUTH_BASE_URL, written by 'neon deploy'). If "
+            "set, visitors can create their own analyst account with an email and password; "
+            "unset = only accounts made by an admin."
+        ),
+    )
 
-    @field_validator("secret_key", "admin_password", mode="before")
+    @field_validator("secret_key", "admin_password", "neon_auth_url", mode="before")
     @classmethod
     def _empty_is_unset(cls, value: object) -> object:
         """Treat an empty value (e.g. ``AUTH__SECRET_KEY=`` in Compose) as not set."""
         return None if value == "" else value
+
+    @field_validator("neon_auth_url")
+    @classmethod
+    def _https_url(cls, value: str | None) -> str | None:
+        """Neon Auth is only served over HTTPS; drop a trailing slash."""
+        if value is None:
+            return None
+        if not value.startswith("https://"):
+            raise ValueError("neon_auth_url must be an https:// URL (NEON_AUTH_BASE_URL)")
+        return value.rstrip("/")
 
     @field_validator("secret_key")
     @classmethod

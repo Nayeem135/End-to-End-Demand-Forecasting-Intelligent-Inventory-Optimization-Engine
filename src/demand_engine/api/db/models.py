@@ -7,7 +7,7 @@ not run-scoped: ``users`` (API accounts) and ``jobs`` (background retraining job
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Literal
 
 from sqlalchemy import (
     JSON,
@@ -272,17 +272,28 @@ ACTIVE_JOB_STATUSES = ("queued", "running")
 
 
 class User(Base):
-    """An API account. ``admin`` may manage users and retrain; ``analyst`` reads and simulates."""
+    """An API account. ``admin`` may manage users and retrain; ``analyst`` reads and simulates.
+
+    A *local* account signs in here with its password (scrypt hash). A *neon* account signed
+    up with Neon Auth: it has no password here, its username is its email, and
+    ``neon_user_id`` links it to the Neon Auth user.
+    """
 
     __tablename__ = "users"
     __table_args__ = (CheckConstraint("role IN ('admin', 'analyst')", name="ck_users_role"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    username: Mapped[str] = mapped_column(String(64), unique=True)
-    password_hash: Mapped[str] = mapped_column(String(255))
+    username: Mapped[str] = mapped_column(String(255), unique=True)
+    password_hash: Mapped[str | None] = mapped_column(String(255))
     role: Mapped[str] = mapped_column(String(16))
     is_active: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    neon_user_id: Mapped[str | None] = mapped_column(String(64), unique=True)
+
+    @property
+    def provider(self) -> Literal["local", "neon"]:
+        """Where the account signs in: ``local`` (password here) or ``neon`` (Neon Auth)."""
+        return "local" if self.neon_user_id is None else "neon"
 
 
 class Job(Base):
