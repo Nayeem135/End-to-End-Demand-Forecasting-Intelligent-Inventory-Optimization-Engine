@@ -1,4 +1,4 @@
-import type { Portfolio, RunSummary, SensitivityPoint } from '../api/types'
+import type { MonteCarlo, Portfolio, RuleVariant, RunSummary, SensitivityPoint } from '../api/types'
 
 export const RUN: RunSummary = {
   run_id: '20261016T120000',
@@ -59,6 +59,43 @@ export const SENSITIVITY: SensitivityPoint[] = [0.9, 0.95].flatMap((level) =>
     avg_inventory_value: 1,
   })),
 )
+
+const rulePolicies = (scale: number) =>
+  PORTFOLIO.map((p) => ({
+    policy: p.policy,
+    total_cost: p.total_cost * scale,
+    holding_cost: p.holding_cost,
+    ordering_cost: p.ordering_cost,
+    stockout_cost: p.stockout_cost,
+    fill_rate: p.fill_rate,
+    avg_stockout_days: 0.4,
+    avg_inventory_value: 1000,
+    n_orders: 1234,
+  }))
+
+export const POLICY_COMPARISON: RuleVariant[] = [
+  // MA 640, ML 600 -> 6.25 % saving
+  { variant: '(s, Q), daily review', policies: rulePolicies(1), ml_saving_vs_ma_pct: 6.25 },
+  { variant: '(R, S), weekly review', policies: rulePolicies(4), ml_saving_vs_ma_pct: -1.5 },
+]
+
+const iv = (mean: number) => ({ mean, lo: mean * 0.98, hi: mean * 1.02 })
+
+export const MONTE_CARLO: MonteCarlo = {
+  replications: 4,
+  lead_time_days: 7,
+  lead_time_std_days: 2,
+  interval: 0.9,
+  policies: PORTFOLIO.map((p) => ({
+    policy: p.policy,
+    total_cost: iv(p.total_cost),
+    fill_rate: iv(p.fill_rate),
+    avg_stockout_days: iv(0.4),
+    avg_inventory_value: iv(1000),
+  })),
+  saving_vs_ma: { mean: 1.5, lo: -0.3, hi: 3, share_cheaper: 0.75 },
+  savings_pct: [-0.5, 1, 2, 3],
+}
 
 type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 

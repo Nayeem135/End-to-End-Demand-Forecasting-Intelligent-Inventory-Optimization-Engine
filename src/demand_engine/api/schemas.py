@@ -176,6 +176,7 @@ class ForecastPoint(BaseModel):
     yhat: float
     yhat_lo: float
     yhat_hi: float
+    yhat_p50: float | None = Field(description="Median; null for runs made before P50 existed.")
 
 
 class ForecastResponse(BaseModel):
@@ -243,6 +244,67 @@ class SensitivityOut(ORMModel):
     stockout_cost: float
     fill_rate: float
     avg_inventory_value: float
+
+
+class RulePolicyOut(ORMModel):
+    """KPIs of one policy under a replenishment rule (units as in :class:`PortfolioOut`)."""
+
+    policy: str
+    total_cost: float
+    holding_cost: float
+    ordering_cost: float
+    stockout_cost: float
+    fill_rate: float
+    avg_stockout_days: float = Field(description="days with lost sales per series")
+    avg_inventory_value: float
+    n_orders: int
+
+
+class RuleVariantOut(BaseModel):
+    """One replenishment rule replayed on the test period, with every policy's KPIs."""
+
+    variant: str
+    policies: list[RulePolicyOut]
+    ml_saving_vs_ma_pct: float | None = Field(
+        description="forecast-driven saving vs moving average (% of its cost); "
+        "null when the moving-average cost is zero"
+    )
+
+
+class Interval(BaseModel):
+    """Mean of a KPI across Monte Carlo replications and its central interval."""
+
+    mean: float
+    lo: float
+    hi: float
+
+
+class MonteCarloPolicyOut(BaseModel):
+    """KPIs of one policy across replications (units as in :class:`PortfolioOut`)."""
+
+    policy: str
+    total_cost: Interval
+    fill_rate: Interval
+    avg_stockout_days: Interval = Field(description="days with lost sales per series")
+    avg_inventory_value: Interval
+
+
+class PairedSavingOut(Interval):
+    """Forecast-driven saving vs the moving-average policy (% of its cost), per replication."""
+
+    share_cheaper: float = Field(description="fraction of replications where ML is cheaper")
+
+
+class MonteCarloOut(BaseModel):
+    """Monte Carlo study: actual test demand replayed with random supplier lead times."""
+
+    replications: int
+    lead_time_days: int
+    lead_time_std_days: float
+    interval: float = Field(description="central share of replications in lo..hi, e.g. 0.9")
+    policies: list[MonteCarloPolicyOut]
+    saving_vs_ma: PairedSavingOut
+    savings_pct: list[float] = Field(description="ML saving vs MA in each replication (%)")
 
 
 class WhatIfRequest(BaseModel):

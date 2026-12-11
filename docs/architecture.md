@@ -35,7 +35,7 @@ inventory simulation live (what-if analysis, < 1 s for ~2,000 series).
 | `features/` | Leakage-safe features | `calendar`, `price`, `lags`, `origin`, `builder` |
 | `models/` | Common `Forecaster` interface + implementations | `base`, `statistical`, `lgbm`, `registry` |
 | `evaluation/` | Metrics, rolling-origin backtesting, SHAP | `metrics`, `backtest`, `explain` |
-| `optimization/` | Inventory maths, policies, simulator, scenarios | `formulas`, `uncertainty`, `policies`, `simulator`, `scenario` |
+| `optimization/` | Inventory maths, policies, simulator, scenarios, Monte Carlo, report | `formulas`, `uncertainty`, `policies`, `simulator`, `scenario`, `montecarlo`, `report` |
 | `pipelines/` | Orchestration, artifacts, MLflow, publishing, CLI | `ingest`, `forecasting`, `optimize`, `run_all`, `publish`, `cli` |
 | `api/` | FastAPI app, schemas, repository, live simulation | `main`, `routes`, `schemas`, `repository`, `simulation_service`, `db/` |
 
@@ -83,6 +83,8 @@ All result tables are keyed by `run_id` (first column of every composite primary
 | `inventory_policies` | run × series | SS, ROP, Q recommendation |
 | `portfolio_results` / `series_results` | run × policy (× series) | simulation KPIs |
 | `sensitivity_points` | run × service level × policy | cost/service trade-off |
+| `policy_comparison_results` | run × replenishment rule × policy | KPIs per rule ((s, Q), (s, S), (R, S), newsvendor) |
+| `monte_carlo_results` | run × replication × policy | KPIs under random supplier lead times |
 | `feature_importance` / `shap_local` | run × feature (× series) | explainability |
 
 ## Quality gates

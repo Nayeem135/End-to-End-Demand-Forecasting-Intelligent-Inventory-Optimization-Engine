@@ -16,6 +16,8 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 State = Literal["CA", "TX", "WI"]
+PolicyType = Literal["sQ", "sS", "RS"]
+ServiceLevelMethod = Literal["target", "newsvendor"]
 CONFORMAL_WINDOWS = 5  # calibration windows for conformal prediction intervals
 
 
@@ -85,6 +87,10 @@ class LightGBMSettings(BaseModel):
         default=False,
         description="Add leakage-free expanding target encodings (item, store-dept, dept-weekday).",
     )
+    calibrate_intervals: bool = Field(
+        default=True,
+        description="Conformal calibration of the quantile models on the last horizon of history.",
+    )
 
     @field_validator("lags")
     @classmethod
@@ -148,6 +154,32 @@ class InventorySettings(BaseModel):
     initial_cover_days: int = Field(
         default=14, ge=0, description="Starting on-hand stock in days of demand."
     )
+    policy_type: PolicyType = Field(
+        default="sQ",
+        description=(
+            "Replenishment rule of both optimised policies: 'sQ' = reorder point s, order "
+            "multiples of the EOQ; 'sS' = reorder point s, order up to S = s + EOQ; 'RS' = "
+            "order up to S at every review (use review_period_days > 1)."
+        ),
+    )
+    service_level_method: ServiceLevelMethod = Field(
+        default="target",
+        description=(
+            "'target' = service_level for every series; 'newsvendor' = cost-optimal level per "
+            "series from the stockout penalty vs. the holding cost over one order cycle."
+        ),
+    )
+
+
+class MonteCarloSettings(BaseModel):
+    """Monte Carlo study: actual demand replayed under random supplier lead times."""
+
+    replications: int = Field(default=200, ge=1, description="Number of simulated replications.")
+    lead_time_std_days: float = Field(
+        default=2.0,
+        ge=0,
+        description="Std of the supplier lead time in days (0 = always the planned lead time).",
+    )
 
 
 class DatabaseSettings(BaseModel):
@@ -196,6 +228,7 @@ class Settings(BaseSettings):
     backtest: BacktestSettings = Field(default_factory=BacktestSettings)
     model: ModelSettings = Field(default_factory=ModelSettings)
     inventory: InventorySettings = Field(default_factory=InventorySettings)
+    monte_carlo: MonteCarloSettings = Field(default_factory=MonteCarloSettings)
     database: DatabaseSettings = Field(default_factory=DatabaseSettings)
     api: ApiSettings = Field(default_factory=ApiSettings)
 

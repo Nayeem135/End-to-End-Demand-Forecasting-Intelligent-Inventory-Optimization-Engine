@@ -15,6 +15,7 @@ from demand_engine.data.splits import split_at
 from demand_engine.features.builder import FeatureSpec, build_features, learn_categories
 from demand_engine.features.lags import lag_feature_names
 from demand_engine.features.origin import ORIGIN_FEATURES, forecast_horizons, training_horizons
+from demand_engine.features.price import PRICE_FEATURES
 from demand_engine.features.target_encoding import TE_FEATURES
 from demand_engine.models.lgbm import LightGBMForecaster
 
@@ -104,6 +105,26 @@ def test_short_lags_are_leakage_free_when_horizon_allows(small_long: pd.DataFram
     after = build_features(changed, spec, horizons)[cols]
     safe = (df["ds"] - s).dt.days.to_numpy() < np.minimum(7, horizons)
     pd.testing.assert_frame_equal(after[safe], base[safe])
+
+
+def test_no_feature_depends_on_prices_after_its_own_date(small_long: pd.DataFrame) -> None:
+    """Prices are planned, so a row may use the price of its own day, but never a later one."""
+    df = small_long.sort_values(["unique_id", "ds"]).reset_index(drop=True)
+    df["dept_id"] = "ONE_DEPT"  # several items per department, so relative prices vary
+    spec = _spec(df)
+    horizons = training_horizons(len(df), H, 0)
+    base = build_features(df, spec, horizons)[spec.feature_names]
+
+    s = df["ds"].min() + (df["ds"].max() - df["ds"].min()) // 2
+    later = df["ds"] > s
+    factor = np.random.default_rng(0).uniform(2.0, 5.0, len(df))
+    changed = df.assign(sell_price=df["sell_price"].where(~later, df["sell_price"] * factor))
+    after = build_features(changed, spec, horizons)[spec.feature_names]
+
+    pd.testing.assert_frame_equal(after[~later], base[~later])
+    # Sensitivity check: the perturbation does reach every price feature of later rows.
+    for col in PRICE_FEATURES:
+        assert not np.allclose(after.loc[later, col], base.loc[later, col]), col
 
 
 def test_lags_shorter_than_horizon_are_rejected() -> None:

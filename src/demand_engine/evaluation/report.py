@@ -6,8 +6,8 @@ import math
 
 import pandas as pd
 
-METRIC_COLUMNS = ("wrmsse", "wape", "smape", "rmsse", "mae", "bias", "coverage")
-_PERCENT = {"wape", "smape", "coverage"}
+METRIC_COLUMNS = ("wrmsse", "wape", "smape", "rmsse", "mae", "bias", "coverage", "coverage_hi")
+_PERCENT = {"wape", "smape", "coverage", "coverage_hi"}
 
 
 def _fmt(column: str, value: object) -> str:
@@ -50,7 +50,9 @@ def leaderboard_report(
         "",
         f"Champion (lowest validation WRMSSE): **{champion}**. WAPE and sMAPE are pooled over "
         "all forecast days; sMAPE scores any non-zero forecast on a zero-sales day as 200 %, "
-        "so it favours forecasting zero for intermittent items.",
+        "so it favours forecasting zero for intermittent items. `coverage` is the share of actuals "
+        "inside the prediction interval; `coverage_hi` the share at or below its upper bound "
+        "(nominal 90 % for an 80 % interval), which is what protects against stock-outs.",
         "",
         "## Validation folds (used for model selection)",
         "",

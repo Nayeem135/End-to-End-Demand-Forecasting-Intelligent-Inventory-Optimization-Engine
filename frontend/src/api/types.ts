@@ -113,6 +113,7 @@ export interface ForecastPoint {
   yhat: number
   yhat_lo: number
   yhat_hi: number
+  yhat_p50: number | null
 }
 
 export interface ForecastResponse {
@@ -168,6 +169,60 @@ export interface SensitivityPoint {
   stockout_cost: number
   fill_rate: number
   avg_inventory_value: number
+}
+
+export interface RulePolicy {
+  policy: PolicyName
+  total_cost: number
+  holding_cost: number
+  ordering_cost: number
+  stockout_cost: number
+  fill_rate: number
+  /** Days with lost sales per series. */
+  avg_stockout_days: number
+  avg_inventory_value: number
+  n_orders: number
+}
+
+/** One replenishment rule ((s, Q), (s, S), (R, S), newsvendor) replayed on the test period. */
+export interface RuleVariant {
+  variant: string
+  policies: RulePolicy[]
+  /** Forecast-driven saving vs moving average, % of its cost; null when undefined. */
+  ml_saving_vs_ma_pct: number | null
+}
+
+/** Mean of a KPI across Monte Carlo replications and its central interval. */
+export interface Interval {
+  mean: number
+  lo: number
+  hi: number
+}
+
+export interface MonteCarloPolicy {
+  policy: PolicyName
+  total_cost: Interval
+  fill_rate: Interval
+  /** Days with lost sales per series. */
+  avg_stockout_days: Interval
+  avg_inventory_value: Interval
+}
+
+/** Forecast-driven saving vs the moving-average policy, % of its cost. */
+export interface PairedSaving extends Interval {
+  share_cheaper: number
+}
+
+export interface MonteCarlo {
+  replications: number
+  lead_time_days: number
+  lead_time_std_days: number
+  /** Central share of replications between lo and hi, e.g. 0.9. */
+  interval: number
+  policies: MonteCarloPolicy[]
+  saving_vs_ma: PairedSaving
+  /** ML saving vs MA in each replication (%). */
+  savings_pct: number[]
 }
 
 export interface WhatIfParams {

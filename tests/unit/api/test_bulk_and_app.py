@@ -41,6 +41,17 @@ def test_to_records_missing_columns() -> None:
         to_records(_history().drop(columns="y"), TABLE)
 
 
+def test_to_records_stores_absent_nullable_columns_as_null() -> None:
+    """Runs made before P50 forecasts existed can still be published."""
+    old = pd.DataFrame(
+        {"run_id": "r1", "model": "m", "unique_id": "a", "ds": pd.to_datetime(["2020-01-02"]),
+         "cutoff": pd.to_datetime(["2020-01-01"]), "yhat": 1.0, "yhat_lo": 0.0, "yhat_hi": 2.0}
+    )  # fmt: skip
+    (record,) = to_records(old, Base.metadata.tables["forecasts"])
+    assert record["yhat_p50"] is None
+    assert record["yhat_hi"] == 2.0
+
+
 def test_bulk_insert_generic_dialect(tmp_path: Path) -> None:
     engine = create_engine(f"sqlite:///{tmp_path / 'x.db'}")
     Base.metadata.create_all(engine, tables=[Base.metadata.tables["pipeline_runs"], TABLE])

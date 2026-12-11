@@ -70,10 +70,10 @@ Statistical models use `statsforecast`; point methods get **conformal** predicti
 intervals (5 calibration windows), ETS its likelihood intervals.
 
 **LightGBM details.** Tweedie objective (variance power 1.1) for zero-inflated counts;
-two extra quantile models give P10/P90. Features:
+three extra quantile models give P10/P50/P90 (calibration below). Features:
 
 * calendar (weekday, month, day of month, week of year, events, SNAP),
-* price (normalised price, 7-day price change, price relative to department),
+* price (price relative to its mean so far, 7-day price change, price relative to department),
 * identifiers (item, department, category, store) as categoricals,
 * **fixed lags** (28–364 days) and rolling mean/std/selling-rate shifted by 28 days,
 * **origin features**: horizon *h* and statistics of demand at the forecast origin
@@ -83,13 +83,26 @@ Fixed lags ≥ 28 days let one model forecast all 28 days directly (no recursion
 discard the most recent month for short horizons. Origin features restore that
 information *without leakage*: each training row receives a random horizon (seeded),
 and the feature values are read at `t − h`. This single change improved validation
-WRMSSE from 0.820 to 0.800 and made LightGBM's lead-time (7-day cumulative) error 8 %
+WRMSSE from 0.821 to 0.801 and made LightGBM's median lead-time (7-day cumulative) error 8 %
 smaller than the moving average's.
+
+**Calibrated intervals.** Each quantile is corrected by split-conformal calibration: the
+quantile models are first trained without the last 28 days before the cut-off, and their
+errors on those days give a shift for P10, P50 and P90 separately. On the validation folds
+the raw quantiles were already well calibrated, so the shifts are close to zero (at most 1.6 %
+of interval width + 1 unit); the step is a safeguard against drift, not a source of accuracy.
+Two coverage figures are reported for every model:
+
+* `coverage_hi`, the share of actuals at or below P90: 89.8 % (validation), 89.7 % (test),
+  nominal 90 %. This is the figure that matters for safety stock.
+* `coverage`, the share inside P10–P90: 86.9 % / 87.4 %, above the nominal 80 %. More than
+  half of all days have zero sales, and a zero can never fall below P10 = 0, so the lower
+  tail is almost never missed.
 
 **Target encodings (optional).** Expanding means of demand per item (across stores), per
 store × department and per department × weekday, each computed only from days on or
 before `t − horizon` (`MODEL__LGBM__TARGET_ENCODING=true`). On the validation folds they
-did not help (WRMSSE 0.7998 → 0.7997, MAE 1.0353 → 1.0359, +18 % training time) — item
+barely help (WRMSSE 0.8008 → 0.7991, MAE 1.0380 → 1.0356, +15 % training time) — item
 identity and the origin features already carry that information — so they are off by
 default and the reported results do not use them.
 
@@ -102,7 +115,9 @@ every family at once:
    before `s + h` — and does change later ones, so the test cannot pass vacuously;
 3. lags 7/14/28 pass the same test with a 7-day horizon and are rejected with a 28-day
    horizon (a 7-day lag would read the future);
-4. a fitted LightGBM predicts identically whatever the true future values are.
+4. a fitted LightGBM predicts identically whatever the true future values are;
+5. changing every price after day `s` changes no feature dated on or before `s` (prices are
+   planned, so a row may use the price of its own day, but never a later one).
 
 To show the tests have teeth, two leaks were planted deliberately (target encodings using
 same-day data; rolling windows not shifted by the horizon): the suite failed 9 and 8
@@ -125,8 +140,26 @@ day *t* arriving at the start of day *t + L*, the inventory position must cover 
   year of history), ordering cost *K* per order line and annual holding cost *H* = price
   × holding rate. Lot sizing is a long-run economic decision; using a 28-day forecast
   would let a zero forecast collapse *Q* to one unit.
-* **Policy:** continuous-review **(s, nQ)** – when the position falls to `s_t` or below,
-  order the smallest multiple of *Q* that lifts it above `s_t`.
+* **Replenishment rule** (`INVENTORY__POLICY_TYPE`), all reviewed every *R* days:
+  * **(s, Q)** (default, `sQ`) – when the position falls to `s_t` or below, order the
+    smallest multiple of *Q* that lifts it above `s_t`;
+  * **(s, S)** (`sS`) – when the position falls to `s_t` or below, order up to
+    `S_t = s_t + Q`;
+  * **(R, S)** (`RS`) – every *R* days order up to `S_t = s_t`, whatever the position
+    (the reorder level over *P = L + R − 1* days *is* the order-up-to level).
+* **Service level** (`INVENTORY__SERVICE_LEVEL_METHOD`): either one **target** α for every
+  series (default 95 %), or the **newsvendor** critical ratio per series,
+  `α = Cu / (Cu + Co)`, where `Cu` is the lost-sale cost of a unit and `Co` the cost of
+  holding a unit for one order cycle (`h × Q/D` days for (s, Q) / (s, S), `h × R` for
+  (R, S); Silver, Pyke & Peterson, lost sales). Cheap-to-hold items with long cycles get
+  a lower α; the result is clipped to [50 %, 99.9 %].
+* **Lead-time uncertainty.** When lead times vary with standard deviation `σ_L` days,
+  the spread becomes `√(σ² + (d · σ_L)²)` with `d` the forecast daily demand rate
+  (`σ_L = 0` gives exactly `σ`).
+
+All formulas are unit-tested against hand-calculated examples
+(`tests/unit/optimization/test_formulas.py`, `test_policies.py`, `test_simulator.py`,
+`test_scenario.py`).
 
 ## 5. Simulation (proof of value)
 
@@ -159,27 +192,57 @@ the project's findings.
 cost-versus-fill-rate frontier; the dashboard's what-if page lets any parameter be
 changed live.
 
+**Replenishment rules.** The pipeline also replays the test period under (s, Q), (s, S),
+weekly and 28-day (R, S), and (s, Q) with newsvendor service levels (`policy_comparison`).
+The forecast-driven policy is cheaper than the moving average under every rule: by 1.28 %,
+1.07 %, 0.90 %, 9.22 % and 0.62 % respectively. Continuous review is far cheaper here than
+periodic review: weekly (R, S) places an order for almost every series every week
+($10 each), and with a 28-day review *P* = 34 days exceeds the forecast window, so the
+error statistics fall back to i.i.d. scaling and fill rates drop to 92–94 %.
+
+**Monte Carlo (random supplier lead times).** The deterministic replay assumes every
+order arrives exactly *L* days later. The Monte Carlo study replays the same actual
+demand 200 times with lead times drawn from `N(L, σ_L)` (default `σ_L` = 2 days, rounded,
+at least 1 day; `MONTE_CARLO__*` settings). Within a replication every policy faces the
+**same** draws (common random numbers), so differences between policies are not sampling
+noise; the optimised policies widen their safety stock for `σ_L` as in §4. With `σ_L = 0`
+each replication reproduces the deterministic replay exactly (unit-tested). Results:
+
+| Policy | Total cost, mean (5th–95th pct.) | Fill rate | Stockout days / series |
+|---|---:|---:|---:|
+| Rule of thumb | $293,122 ($291,111–$295,128) | 82.1 % | 7.35 |
+| Moving average + safety stock | $66,697 ($65,506–$67,851) | 98.6 % | 0.41 |
+| Forecast-driven (ML) | $65,643 ($64,708–$66,767) | 98.6 % | 0.40 |
+
+Paired per replication, the forecast-driven policy saves 1.58 % on average (90 % of
+replications between 0.08 % and 2.97 %) and is cheaper in 95.5 % of replications. The
+full tables are in the run's `inventory_report.md`.
+
 ## 6. Explainability
 
 `shap.TreeExplainer` computes exact TreeSHAP values for the LightGBM point model on the
-last test window (5,000 sampled rows). With a log link, contributions are additive in
+last test window (about 10,000 sampled rows). With a log link, contributions are additive in
 log-demand (`+0.2` ≈ +22 % on the forecast). Global importance = mean |SHAP|; per
 series, the strongest drivers of its forecast are stored and shown in the dashboard.
 
 ## 7. Limitations and threats to validity
 
 * One state, 500 items, 84 test days: results are indicative, not a full M5 benchmark.
-* Lost-sales model with fixed, deterministic lead times; no supplier capacity, shelf
-  life, minimum order quantities or shared-truck ordering costs.
+* Lost-sales model; lead times are fixed in the headline replay and normally distributed
+  (independent per order) in the Monte Carlo study. No supplier capacity, shelf life,
+  minimum order quantities or shared-truck ordering costs.
+* Error statistics are measured over *P*-day windows inside a 28-day forecast window; a
+  protection period longer than 28 days (e.g. a 28-day review cycle) falls back to
+  i.i.d. scaling of daily errors, which understates the spread.
 * Cost parameters are assumptions (the what-if page exists precisely to show how
   conclusions depend on them).
 * Safety stock assumes approximately normal cumulative errors; intermittent items are
   skewed. An empirical-quantile buffer is a natural extension.
 * Results come from a single LightGBM fit. Its advantage over the moving average is
   consistent in direction at every service level, but at high targets it is small enough to
-  sit within fit-to-fit variation: two runs differing only in price rounding (float32 vs
-  exact cents) gave 0.79 % and 0.36 % at the 95 % target. Averaging several seeds would
-  narrow this.
+  sit within fit-to-fit variation: at the 95 % target, runs differing only in price rounding
+  (float32 vs exact cents) gave 0.79 % and 0.36 %, and the current run, after a small change to
+  one price feature, gives 1.28 %. Averaging several seeds would narrow this.
 * Demand grows ≈ 10 % a year (≈ 5 % like-for-like, the rest from items that start selling
   during the period; see `notebooks/01_eda.ipynb` §1), which all models under-forecast slightly;
   the bias correction mitigates but cannot fully remove this.

@@ -25,6 +25,7 @@ class _Echo(Forecaster):
         out["yhat"] = self.value
         out["yhat_lo"] = self.value + 1  # deliberately inverted
         out["yhat_hi"] = self.value - 1
+        out["yhat_p50"] = self.value + 5  # outside the interval
         return out.iloc[self.drop_rows :]
 
 
@@ -44,7 +45,8 @@ def test_predict_never_sees_target() -> None:
 def test_contract_clips_and_orders_interval() -> None:
     hist, fut = _frames()
     out = _Echo(value=-5.0).fit(hist).predict(fut)
-    assert (out[["yhat", "yhat_lo", "yhat_hi"]] >= 0).all().all()
+    assert (out[["yhat", "yhat_lo", "yhat_hi", "yhat_p50"]] >= 0).all().all()
+    assert out["yhat_p50"].between(out["yhat_lo"], out["yhat_hi"]).all()
     assert (out["yhat_lo"] <= out["yhat"]).all()
     assert (out["yhat"] <= out["yhat_hi"]).all()
 

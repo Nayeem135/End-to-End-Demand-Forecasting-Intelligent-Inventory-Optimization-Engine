@@ -4,6 +4,7 @@ import mlflow
 import pandas as pd
 import pytest
 
+from demand_engine.optimization.scenario import POLICY_VARIANTS
 from demand_engine.pipelines.artifacts import RunArtifacts, latest_run
 from demand_engine.pipelines.publish import ARTIFACT_TABLES
 
@@ -76,3 +77,16 @@ def test_mlflow_has_params_folds_and_class_metrics(pipeline_run: RunArtifacts) -
                and c not in ("metrics.test_wrmsse",) for c in children.columns)  # fmt: skip
     history = mlflow.tracking.MlflowClient().get_metric_history(lgbm["run_id"], "val_fold_wrmsse")
     assert [m.step for m in history] == [0, 1]
+
+
+def test_inventory_studies_written(pipeline_run: RunArtifacts) -> None:
+    settings = pipeline_run.load_json("manifest")["settings"]
+    comparison = pipeline_run.load_frame("policy_comparison")
+    assert comparison["variant"].tolist() == [v for v in POLICY_VARIANTS for _ in range(3)]
+    mc = pipeline_run.load_frame("monte_carlo")
+    assert mc["replication"].nunique() == settings["monte_carlo"]["replications"]
+    assert set(mc["policy"]) == {"rule_of_thumb", "ma_safety_stock", "forecast_driven"}
+    assert mc["fill_rate"].between(0, 1).all()
+    report = (pipeline_run.root / "inventory_report.md").read_text(encoding="utf-8")
+    assert "## Monte Carlo: random supplier lead times" in report
+    assert "## Cost / service-level trade-off" in report

@@ -30,11 +30,43 @@ def z_score(service_level: float) -> float:
     return float(norm.ppf(service_level))
 
 
-def safety_stock(sigma_protection: FloatArray, service_level: float) -> FloatArray:
-    """Safety stock ``z * sigma`` (``sigma``: forecast-error spread over the protection period)."""
+def z_scores(service_level: FloatArray) -> FloatArray:
+    """Vectorised :func:`z_score`: one standard-normal quantile per service level."""
+    level = np.asarray(service_level, dtype="float64")
+    if np.any((level <= 0.0) | (level >= 1.0)):
+        raise ValueError("service_level must be in (0, 1)")
+    return np.asarray(norm.ppf(level), dtype="float64")
+
+
+def safety_stock(sigma_protection: FloatArray, service_level: float | FloatArray) -> FloatArray:
+    """Safety stock ``z * sigma`` (``sigma``: forecast-error spread over the protection period).
+
+    Args:
+        sigma_protection: Spread of demand over the protection period (units).
+        service_level: One target cycle service level, or one per element (broadcast
+            against ``sigma_protection``).
+    """
     if np.any(sigma_protection < 0):
         raise ValueError("sigma must be non-negative")
-    return z_score(service_level) * sigma_protection
+    if isinstance(service_level, float):
+        return z_score(service_level) * sigma_protection
+    return z_scores(service_level) * sigma_protection
+
+
+def lead_time_adjusted_sigma(
+    sigma_demand: FloatArray, daily_demand: FloatArray, lead_time_std: float
+) -> FloatArray:
+    """Spread of protection-period demand when the supplier lead time is uncertain.
+
+    ``sqrt(sigma^2 + (d * sigma_L)^2)``: the forecast-error spread over the planned
+    protection period (units) combined with the demand of the days an order arrives late
+    or early, i.e. daily demand ``d`` (units/day) times the lead-time standard deviation
+    ``sigma_L`` (days). Assumes the two sources are independent. With ``sigma_L = 0`` the
+    result equals ``sigma`` exactly.
+    """
+    if lead_time_std < 0 or np.any(sigma_demand < 0) or np.any(daily_demand < 0):
+        raise ValueError("sigma, daily demand and lead-time std must be non-negative")
+    return np.asarray(np.hypot(sigma_demand, daily_demand * lead_time_std), dtype="float64")
 
 
 def reorder_point(expected_demand: FloatArray, safety: FloatArray) -> FloatArray:
@@ -69,3 +101,27 @@ def critical_ratio(underage_cost: float, overage_cost: float) -> float:
     if underage_cost < 0 or overage_cost < 0 or underage_cost + overage_cost == 0:
         raise ValueError("costs must be non-negative and not both zero")
     return underage_cost / (underage_cost + overage_cost)
+
+
+def cycle_service_level(
+    stockout_cost: FloatArray, holding_cost_per_day: FloatArray, cycle_days: FloatArray
+) -> FloatArray:
+    """Newsvendor (cost-optimal) cycle service level for a lost-sales replenishment policy.
+
+    Each order must protect against running out before the next order arrives. A unit
+    short costs ``Cu = stockout_cost``; a unit too many is carried for one more order
+    cycle, costing ``Co = holding_cost_per_day * cycle_days``. The probability of not
+    running out that minimises the expected cost is the critical ratio ``Cu / (Cu + Co)``
+    (Silver, Pyke & Peterson: cycle = ``Q / D`` for (s, Q), ``R`` for (R, S)).
+
+    Args:
+        stockout_cost: Cost per unit of lost sales (currency/unit).
+        holding_cost_per_day: Cost of holding one unit for one day (currency/unit/day), > 0.
+        cycle_days: Expected days between orders, > 0; ``inf`` (no demand) gives 0.
+    """
+    if np.any(stockout_cost < 0):
+        raise ValueError("stockout cost must be non-negative")
+    if np.any(holding_cost_per_day <= 0) or np.any(cycle_days <= 0):
+        raise ValueError("holding cost per day and cycle length must be positive")
+    overage = holding_cost_per_day * cycle_days
+    return np.asarray(stockout_cost / (stockout_cost + overage), dtype="float64")

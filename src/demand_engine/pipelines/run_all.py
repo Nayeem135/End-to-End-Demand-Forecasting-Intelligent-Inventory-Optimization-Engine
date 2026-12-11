@@ -10,8 +10,10 @@ from typing import Any
 import pandas as pd
 
 from demand_engine.config import Settings
-from demand_engine.data.schema import DS, PRICE, UNIQUE_ID, Y
+from demand_engine.data.schema import DS, FORECAST_COLUMNS, PRICE, UNIQUE_ID, Y
 from demand_engine.evaluation.report import leaderboard_report
+from demand_engine.optimization.montecarlo import paired_saving
+from demand_engine.optimization.report import inventory_report
 from demand_engine.pipelines.artifacts import RunArtifacts, new_run
 from demand_engine.pipelines.forecasting import ForecastingOutput, run_forecasting, series_catalogue
 from demand_engine.pipelines.optimize import OptimizationOutput, run_optimization
@@ -47,7 +49,10 @@ def run_pipeline(df: pd.DataFrame, settings: Settings) -> RunArtifacts:
         manifest = _save_artifacts(store, df, settings, fc, opt, parent_id)
         tracker.set_tags({"champion": fc.champion, "artifacts_run_id": store.run_id})
         tracker.log_metrics(manifest["headline"])
-        for name in ("leaderboard.md", "leaderboard.csv", "leaderboard_by_class.csv"):
+        saving = paired_saving(opt.monte_carlo.replications)
+        tracker.log_metrics({f"mc_savings_vs_ma_pct_{k}": v for k, v in saving.items()})
+        reports = ("leaderboard.md", "leaderboard.csv", "leaderboard_by_class.csv")
+        for name in (*reports, "inventory_report.md"):
             tracker.log_artifact(store.root / name)
         tracker.log_artifact(store.root / "portfolio.parquet")
     logger.info("Pipeline finished in %.1fs -> %s", time.perf_counter() - start, store.root)
@@ -87,7 +92,7 @@ def _save_artifacts(
     )
 
     keep = list(dict.fromkeys([fc.champion, fc.baseline]))
-    forecast_cols = [UNIQUE_ID, DS, "cutoff", "model", "yhat", "yhat_lo", "yhat_hi"]
+    forecast_cols = [*FORECAST_COLUMNS, "cutoff", "model"]
     store.save_frame("forecasts", pd.concat([fc.test[m].predictions[forecast_cols] for m in keep]))
     val_cols = [UNIQUE_ID, DS, "cutoff", "model", Y, "yhat"]
     store.save_frame(
@@ -98,6 +103,19 @@ def _save_artifacts(
     store.save_frame("policies", result.policy_table)
     store.save_frame("portfolio", result.portfolio)
     store.save_frame("sensitivity", opt.sensitivity)
+    store.save_frame("policy_comparison", opt.policy_comparison)
+    store.save_frame("monte_carlo", opt.monte_carlo.replications)
+    (store.root / "inventory_report.md").write_text(
+        inventory_report(
+            settings.inventory,
+            result.portfolio,
+            opt.policy_comparison,
+            opt.monte_carlo.replications,
+            opt.monte_carlo.lead_time_std,
+            opt.sensitivity,
+        ),
+        encoding="utf-8",
+    )
     per_series = [
         out.summary.reset_index().assign(policy=name) for name, out in result.outputs.items()
     ]

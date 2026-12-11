@@ -71,11 +71,13 @@ def test_per_series_and_summary() -> None:
     assert a["mae"] == 0.0
     assert b["mae"] == 1.0
     assert b["coverage"] == 0.0
+    assert (a["coverage_hi"], b["coverage_hi"]) == (1.0, 0.0)
     assert b["rmsse"] == pytest.approx(1.0 / 2.0)  # naive scale = 4
     summary = m.summarize(per, m.revenue_weights(hist))
     assert summary["wrmsse"] == pytest.approx(0.75 * 0.5)
     assert set(summary) == {
-        "wrmsse", "wape", "smape", "rmsse", "mae", "rmse", "bias", "coverage", "pinball"
+        "wrmsse", "wape", "smape", "rmsse", "mae", "rmse", "bias", "coverage",
+        "coverage_hi", "pinball"
     }  # fmt: skip
     # pooled WAPE: |errors| a 0+0, b 1+1 = 2 over total demand 2+4 = 6
     assert summary["wape"] == pytest.approx(2 / 6)
@@ -104,6 +106,7 @@ def test_summarize_by_groups() -> None:
             "abs_y": [2.0, 2.0, 3.0],
             "n": 2,
             "coverage": 0.8,
+            "coverage_hi": 0.8,
             "pinball": 0.1,
         }
     )

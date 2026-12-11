@@ -10,10 +10,22 @@ window's forecast.
 1. ``rule_of_thumb``: typical manual min/max rule - reorder when the position falls
    below ``L`` days of recent average sales, fill up to ``N`` days of cover. The
    "recent average" is refreshed at every cut-off. No safety-stock maths.
-2. ``ma_safety_stock``: (s, Q) policy - reorder point = forecast over the protection
-   period + safety stock from measured errors - fed with the moving-average forecast.
-3. ``forecast_driven``: the *identical* (s, Q) policy fed with the champion
-   model's daily forecast and its own measured errors.
+2. ``ma_safety_stock``: forecast-based policy - reorder level = forecast over the
+   protection period + safety stock from measured errors - fed with the moving-average
+   forecast.
+3. ``forecast_driven``: the *identical* policy fed with the champion model's daily
+   forecast and its own measured errors.
+
+Policies 2 and 3 use one of three classical replenishment rules (``policy_type``):
+
+* ``sQ`` - (s, Q): when the inventory position is at or below ``s``, order the smallest
+  multiple of ``Q`` that lifts it above ``s`` (the default);
+* ``sS`` - (s, S): when the position is at or below ``s``, order up to ``S = s + Q``;
+* ``RS`` - (R, S): at every review (every ``R`` days) order up to ``S``; ``S`` covers the
+  protection period ``L + R - 1``, exactly like ``s`` in the other two rules.
+
+The target cycle service level is either one configured value for every series or the
+cost-optimal *newsvendor* level per series (:func:`newsvendor_service_levels`).
 
 The order quantity ``Q`` is the EOQ of the *long-run* demand rate (last year of
 history) and is shared by policies 2 and 3: lot sizing is a long-run economic
@@ -28,11 +40,22 @@ from __future__ import annotations
 
 import numpy as np
 
-from demand_engine.optimization.formulas import DAYS_PER_YEAR, eoq, safety_stock
+from demand_engine.config import PolicyType
+from demand_engine.optimization.formulas import (
+    DAYS_PER_YEAR,
+    cycle_service_level,
+    eoq,
+    lead_time_adjusted_sigma,
+    safety_stock,
+)
 from demand_engine.optimization.simulator import Policy
 from demand_engine.types import FloatArray, IntArray
 
 _SEASON = 7
+# Newsvendor levels are kept within [0.5, 0.999]: never plan below expected demand (the
+# same floor as the configured target), and stop where the normal tail (z = 3.09) is no
+# longer a credible model of rare stock-outs.
+NEWSVENDOR_BOUNDS = (0.5, 0.999)
 
 
 def _blocks(window_id: IntArray) -> list[tuple[int, int]]:
@@ -89,6 +112,35 @@ def order_quantity(
     return np.maximum(eoq(mean_daily * DAYS_PER_YEAR, ordering_cost, annual_holding), 1.0)
 
 
+def cycle_days(
+    policy_type: PolicyType, lot_size: FloatArray, daily_demand: FloatArray, review_period: int
+) -> FloatArray:
+    """Expected days between orders: ``Q / d`` for (s, Q) and (s, S), ``R`` for (R, S).
+
+    Series without demand (``d = 0``) never reorder: their cycle is infinite.
+    """
+    if policy_type == "RS":
+        return np.full(lot_size.shape, float(review_period))
+    cycle: FloatArray = np.divide(
+        lot_size, daily_demand, out=np.full(lot_size.shape, np.inf), where=daily_demand > 0
+    )
+    return cycle
+
+
+def newsvendor_service_levels(
+    stockout_cost: FloatArray, holding_cost_per_day: FloatArray, cycle: FloatArray
+) -> FloatArray:
+    """Cost-optimal cycle service level per series, limited to :data:`NEWSVENDOR_BOUNDS`.
+
+    Args:
+        stockout_cost: Cost per unit of lost sales (currency/unit), shape ``(n,)``.
+        holding_cost_per_day: Holding cost (currency/unit/day), shape ``(n,)``.
+        cycle: Days between orders from :func:`cycle_days`, shape ``(n,)``.
+    """
+    level = cycle_service_level(stockout_cost, holding_cost_per_day, cycle)
+    return np.clip(level, *NEWSVENDOR_BOUNDS)
+
+
 def forecast_policy(
     name: str,
     forecast: FloatArray,
@@ -96,10 +148,12 @@ def forecast_policy(
     bias: FloatArray,
     sigma: FloatArray,
     protection: int,
-    service_level: float,
+    service_level: float | FloatArray,
     lot_size: FloatArray,
+    policy_type: PolicyType = "sQ",
+    lead_time_std: float = 0.0,
 ) -> Policy:
-    """(s, Q) policy whose reorder point follows a forecast, re-planned at every cut-off.
+    """Policy whose reorder level follows a forecast, re-planned at every cut-off.
 
     Args:
         name: Policy name.
@@ -108,13 +162,23 @@ def forecast_policy(
         bias: Mean cumulative forecast error over the protection period ``(n,)``.
         sigma: Std of the cumulative forecast error over the protection period ``(n,)``.
         protection: Protection period ``P`` in days.
-        service_level: Target cycle service level.
+        service_level: Target cycle service level, one value or one per series ``(n,)``.
         lot_size: Order quantity per series ``(n,)`` (e.g. from :func:`order_quantity`).
+        policy_type: Replenishment rule (see the module docstring).
+        lead_time_std: Std of the supplier lead time in days; widens the safety stock by
+            :func:`~demand_engine.optimization.formulas.lead_time_adjusted_sigma`.
 
     Returns:
-        Policy with ``s_t = forecast over (t, t+P] + bias + z x sigma`` and constant ``Q``.
+        Policy whose level ``forecast over (t, t+P] + bias + z x sigma`` is the reorder point
+        (``sQ``, ``sS``) or the order-up-to level (``RS``).
     """
-    buffer = bias + safety_stock(sigma, service_level)
-    s = forward_sum(forecast, protection, window_id) + buffer[:, None]
+    expected = forward_sum(forecast, protection, window_id)
+    spread = lead_time_adjusted_sigma(sigma[:, None], expected / protection, lead_time_std)
+    level_z = service_level if isinstance(service_level, float) else service_level[:, None]
+    level = expected + (bias[:, None] + safety_stock(spread, level_z))
     q = np.repeat(lot_size[:, None], forecast.shape[1], axis=1)
-    return Policy(name=name, kind="sQ", reorder_point=s, quantity=q)
+    if policy_type == "sQ":
+        return Policy(name=name, kind="sQ", reorder_point=level, quantity=q)
+    if policy_type == "sS":
+        return Policy(name=name, kind="sS", reorder_point=level, quantity=level + q)
+    return Policy(name=name, kind="sS", reorder_point=level, quantity=level)

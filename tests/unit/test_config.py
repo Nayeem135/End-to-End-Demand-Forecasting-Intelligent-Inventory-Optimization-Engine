@@ -28,6 +28,37 @@ def test_env_override_nested(monkeypatch: pytest.MonkeyPatch) -> None:
     assert s.inventory.lead_time_days == 3
 
 
+def test_inventory_and_monte_carlo_defaults_and_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s = Settings()
+    assert (s.inventory.policy_type, s.inventory.service_level_method) == ("sQ", "target")
+    assert (s.monte_carlo.replications, s.monte_carlo.lead_time_std_days) == (200, 2.0)
+    monkeypatch.setenv("INVENTORY__POLICY_TYPE", "RS")
+    monkeypatch.setenv("INVENTORY__SERVICE_LEVEL_METHOD", "newsvendor")
+    monkeypatch.setenv("MONTE_CARLO__REPLICATIONS", "50")
+    s = Settings()
+    assert (s.inventory.policy_type, s.inventory.service_level_method) == ("RS", "newsvendor")
+    assert s.monte_carlo.replications == 50
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("INVENTORY__POLICY_TYPE", "EOQ"),
+        ("INVENTORY__SERVICE_LEVEL_METHOD", "guess"),
+        ("MONTE_CARLO__REPLICATIONS", "0"),
+        ("MONTE_CARLO__LEAD_TIME_STD_DAYS", "-1"),
+    ],
+)
+def test_invalid_inventory_options_rejected(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ValidationError):
+        Settings()
+
+
 def test_invalid_state_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DATA__STATE", "NY")
     with pytest.raises(ValidationError):

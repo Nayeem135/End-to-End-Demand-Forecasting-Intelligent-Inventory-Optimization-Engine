@@ -110,6 +110,7 @@ class ForecastRow(RunScoped, Base):
     yhat: Mapped[float] = mapped_column(Float)
     yhat_lo: Mapped[float] = mapped_column(Float)
     yhat_hi: Mapped[float] = mapped_column(Float)
+    yhat_p50: Mapped[float | None] = mapped_column(Float)  # NULL for runs made before P50 existed
 
 
 class ValidationForecast(RunScoped, Base):
@@ -191,6 +192,40 @@ class SensitivityPoint(RunScoped, Base):
     stockout_cost: Mapped[float] = mapped_column(Float)
     fill_rate: Mapped[float] = mapped_column(Float)
     avg_inventory_value: Mapped[float] = mapped_column(Float)
+
+
+class MonteCarloResult(RunScoped, Base):
+    """Portfolio KPIs of one policy in one Monte Carlo replication (random lead times)."""
+
+    __tablename__ = "monte_carlo_results"
+
+    replication: Mapped[int] = mapped_column(Integer, primary_key=True)
+    policy: Mapped[str] = mapped_column(String(40), primary_key=True)
+    total_cost: Mapped[float] = mapped_column(Float)
+    holding_cost: Mapped[float] = mapped_column(Float)
+    ordering_cost: Mapped[float] = mapped_column(Float)
+    stockout_cost: Mapped[float] = mapped_column(Float)
+    fill_rate: Mapped[float] = mapped_column(Float)
+    avg_stockout_days: Mapped[float] = mapped_column(Float)  # days with lost sales per series
+    avg_inventory_value: Mapped[float] = mapped_column(Float)
+    n_orders: Mapped[int] = mapped_column(Integer)
+
+
+class PolicyComparisonResult(RunScoped, Base):
+    """Portfolio KPIs of one policy under one replenishment-rule variant ((s, Q), (R, S), ...)."""
+
+    __tablename__ = "policy_comparison_results"
+
+    variant: Mapped[str] = mapped_column(String(64), primary_key=True)
+    policy: Mapped[str] = mapped_column(String(40), primary_key=True)
+    total_cost: Mapped[float] = mapped_column(Float)
+    holding_cost: Mapped[float] = mapped_column(Float)
+    ordering_cost: Mapped[float] = mapped_column(Float)
+    stockout_cost: Mapped[float] = mapped_column(Float)
+    fill_rate: Mapped[float] = mapped_column(Float)
+    avg_stockout_days: Mapped[float] = mapped_column(Float)  # days with lost sales per series
+    avg_inventory_value: Mapped[float] = mapped_column(Float)
+    n_orders: Mapped[int] = mapped_column(Integer)
 
 
 class FeatureImportanceRow(RunScoped, Base):

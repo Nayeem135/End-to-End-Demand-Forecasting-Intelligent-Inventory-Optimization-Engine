@@ -95,7 +95,8 @@ def per_series_metrics(preds: pd.DataFrame, history: pd.DataFrame, level: int) -
         level: Interval level in percent used for pinball loss quantiles.
 
     Returns:
-        One row per series with mae, rmse, bias, rmsse, smape, coverage and pinball, plus
+        One row per series with mae, rmse, bias, rmsse, smape, coverage (share of actuals in
+        the interval), coverage_hi (share at or below ``yhat_hi``) and pinball, plus
         the sums needed to pool WAPE (``abs_err``, ``abs_y``) and row counts ``n``.
     """
     tail = (1.0 - level / 100.0) / 2.0
@@ -120,6 +121,7 @@ def per_series_metrics(preds: pd.DataFrame, history: pd.DataFrame, level: int) -
                 "abs_y": float(np.sum(np.abs(y))),
                 "n": int(y.size),
                 "coverage": coverage(y, lo, hi),
+                "coverage_hi": float(np.mean(y <= hi)),
                 "pinball": 0.5 * (pinball(y, lo, tail) + pinball(y, hi, 1.0 - tail)),
             }
         )
@@ -166,5 +168,6 @@ def summarize(per_series: pd.DataFrame, weights: pd.Series) -> dict[str, float]:
         "rmse": float(df["rmse"].mean()),
         "bias": float(df["bias"].mean()),
         "coverage": float(df["coverage"].mean()),
+        "coverage_hi": float(df["coverage_hi"].mean()),
         "pinball": float(df["pinball"].mean()),
     }

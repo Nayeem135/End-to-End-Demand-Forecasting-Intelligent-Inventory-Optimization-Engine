@@ -1,4 +1,5 @@
 import numpy as np
+import pandas as pd
 import pytest
 
 from demand_engine.optimization.simulator import CostModel, Policy, simulate
@@ -111,3 +112,66 @@ def test_validation(kwargs: dict[str, object], msg: str) -> None:
 def test_policy_shape_mismatch() -> None:
     with pytest.raises(ValueError, match="same shape"):
         simulate(np.ones((1, 4)), _const_policy("sQ", 1, 1, 3), COSTS, 1, 1, np.array([1.0]))
+
+
+def test_periodic_order_up_to_hand_traced() -> None:
+    """(R, S) with R=2, S=10, L=1, start 10 units, demand 3/day - verified by hand."""
+    out = simulate(
+        np.full((1, 5), 3.0), _const_policy("sS", 10, 10, 5), COSTS, 1, 2, np.array([10.0])
+    )
+    # d0: 10->7, review: order 10-7=3 (arrives d1); d1: +3 -> 10 -> 7, no review;
+    # d2: 7->4, review: order 6 (d3); d3: +6 -> 10 -> 7; d4: 7->4, review: order 6
+    assert out.orders[0].tolist() == [3, 0, 6, 0, 6]
+    assert out.on_hand[0].tolist() == [7, 7, 4, 7, 4]
+
+
+def test_random_lead_times_orders_can_cross_hand_traced() -> None:
+    """Order-up-to 5, start 5, demand 2/day; the day-0 order takes 3 days, later ones 1 day."""
+    lead = np.array([[3, 1, 1, 1]])
+    out = simulate(
+        np.full((1, 4), 2.0), _const_policy("sS", 5, 5, 4), COSTS, lead, 1, np.array([5.0])
+    )
+    # d0: 5->3, IP 3 -> order 2 (arrives d3); d1: 3->1, IP 3 -> order 2 (arrives d2)
+    # d2: +2 (day-1 order overtakes the day-0 order) -> 3 -> 1, IP 3 -> order 2 (arrives d3)
+    # d3: +2 +2 -> 5 -> 3, IP 3 -> order 2 (arrives d4, after the horizon)
+    assert out.orders[0].tolist() == [2, 2, 2, 2]
+    assert out.on_hand[0].tolist() == [3, 1, 1, 3]
+    assert out.inventory_position[0].tolist() == [5, 5, 5, 5]
+
+
+def test_constant_lead_time_array_matches_scalar() -> None:
+    rng = np.random.default_rng(3)
+    demand = rng.poisson(2.0, size=(5, 30)).astype(float)
+    policy = Policy("p", "sQ", np.full((5, 30), 6.0), np.full((5, 30), 9.0))
+    costs = CostModel(np.ones(5), np.ones(5), 1.0)
+    a = simulate(demand, policy, costs, 4, 1, np.full(5, 8.0))
+    b = simulate(demand, policy, costs, np.full((5, 30), 4), 1, np.full(5, 8.0))
+    pd.testing.assert_frame_equal(a.summary, b.summary)
+    assert np.array_equal(a.on_hand, b.on_hand)
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_conservation_with_random_lead_times(seed: int) -> None:
+    rng = np.random.default_rng(seed)
+    n, t = 15, 30
+    demand = rng.poisson(3.0, size=(n, t)).astype(float)
+    lead = rng.integers(1, 9, size=(n, t))
+    policy = Policy("p", "sQ", rng.uniform(0, 20, (n, t)), rng.uniform(1, 30, (n, t)))
+    init = rng.integers(0, 30, n).astype(float)
+    out = simulate(demand, policy, CostModel(np.ones(n), np.ones(n), 2.0), lead, 1, init)
+    arrived = (out.orders * (np.arange(t) + lead < t)).sum(axis=1)  # orders due within horizon
+    assert out.on_hand[:, -1] == pytest.approx(init + arrived - out.sold.sum(axis=1))
+    assert out.sold + out.lost == pytest.approx(demand)
+
+
+@pytest.mark.parametrize(
+    ("lead", "msg"),
+    [
+        (np.ones((1, 2), dtype="int64"), "same shape"),
+        (np.ones((1, 3)), "whole days"),
+        (np.array([[1, 0, 1]]), ">= 1"),
+    ],
+)
+def test_lead_time_array_validation(lead: np.ndarray, msg: str) -> None:
+    with pytest.raises(ValueError, match=msg):
+        simulate(np.ones((1, 3)), _const_policy("sQ", 1, 1, 3), COSTS, lead, 1, np.array([1.0]))

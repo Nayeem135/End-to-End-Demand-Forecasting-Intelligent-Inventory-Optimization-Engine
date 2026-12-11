@@ -484,6 +484,7 @@ dependencies = [
 
 [package.dev-dependencies]
 app = [
+    { name = "altair" },
     { name = "streamlit" },
 ]
 dev = [
@@ -526,7 +527,10 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
-app = [{ name = "streamlit", specifier = ">=1.66.1" }]
+app = [
+    { name = "altair", specifier = ">=6.3.0" },
+    { name = "streamlit", specifier = ">=1.66.1" },
+]
 dev = [
     { name = "httpx2", specifier = ">=2.13.1" },
     { name = "mypy", specifier = ">=1.11" },

@@ -7,9 +7,15 @@ inventory optimizer and the API can treat them interchangeably:
 * ``predict(future)`` with the exogenous rows (calendar, prices) of the forecast
   window. Any ``y`` column in ``future`` is dropped *before* the model sees it.
 
-The output always has the columns ``unique_id, ds, yhat, yhat_lo, yhat_hi`` with
-one row per requested ``(unique_id, ds)``, non-negative values and
-``yhat_lo <= yhat <= yhat_hi``.
+The output always has one row per requested ``(unique_id, ds)`` and these columns, all in
+units/day and non-negative:
+
+* ``yhat``                - expected (mean) demand; sum this over days for total demand;
+* ``yhat_lo``/``yhat_hi`` - lower/upper quantile of the central interval (P10/P90 at the
+  default 80 % level);
+* ``yhat_p50``            - median demand (often 0 for slow movers, unlike the mean).
+
+Both ``yhat`` and ``yhat_p50`` lie within ``[yhat_lo, yhat_hi]``.
 """
 
 from __future__ import annotations
@@ -85,13 +91,14 @@ class Forecaster(ABC):
         out = keys.merge(
             raw[list(FORECAST_COLUMNS)], on=[UNIQUE_ID, DS], how="left", validate="one_to_one"
         )
-        values = out[["yhat", "yhat_lo", "yhat_hi"]]
+        values = out[["yhat", "yhat_lo", "yhat_hi", "yhat_p50"]]
         if values.isna().any().any():
             raise ForecastContractError(f"{self.name}: missing or NaN forecasts for some rows")
         arr = np.clip(values.to_numpy(dtype="float64"), 0.0, None)
         out["yhat"] = arr[:, 0]
         out["yhat_lo"] = np.minimum(arr[:, 1], arr[:, 0])
         out["yhat_hi"] = np.maximum(arr[:, 2], arr[:, 0])
+        out["yhat_p50"] = np.clip(arr[:, 3], out["yhat_lo"], out["yhat_hi"])
         return out
 
 

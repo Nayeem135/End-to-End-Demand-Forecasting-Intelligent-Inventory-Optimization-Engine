@@ -2,8 +2,11 @@
 
 * Point forecast: Tweedie objective, well suited to zero-inflated, right-skewed
   retail demand.
-* Uncertainty: two additional quantile models give ``yhat_lo``/``yhat_hi`` for the
-  configured central interval (e.g. P10/P90 for an 80% interval).
+* Uncertainty: three additional quantile models give ``yhat_lo``/``yhat_p50``/``yhat_hi``
+  for the configured central interval (P10/P50/P90 for an 80% interval).
+* Calibration: the quantile models are first trained without the last ``horizon`` days of
+  history; their errors on those days give a conformal correction for each quantile (see
+  :mod:`demand_engine.models.conformal`). Nothing after the cut-off is used.
 * Direct multi-horizon: all target-derived features use lags >= horizon, so one
   model forecasts the full window without recursion (see :mod:`demand_engine.features.lags`).
 """
@@ -19,9 +22,11 @@ import pandas as pd
 
 from demand_engine.config import LightGBMSettings
 from demand_engine.data.schema import DS, UNIQUE_ID, Y
+from demand_engine.data.splits import split_at
 from demand_engine.features.builder import FeatureSpec, build_features, learn_categories
 from demand_engine.features.origin import forecast_horizons, training_horizons
 from demand_engine.models.base import Forecaster, window_length
+from demand_engine.models.conformal import conformal_shift, interval_scale
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +51,7 @@ class LightGBMForecaster(Forecaster):
             horizon: Forecast horizon in days (lags must be >= horizon).
             seed: Random seed for bagging / feature sampling.
             level: Central prediction-interval level in percent.
-            quantile_models: Train the P-lo/P-hi quantile models. ``False`` trains only the
+            quantile_models: Train the lower/median/upper quantile models. ``False`` trains only the
                 point model (intervals collapse to the point forecast) — used for fast
                 hyper-parameter tuning, where only point accuracy is scored.
         """
@@ -59,6 +64,7 @@ class LightGBMForecaster(Forecaster):
         self.quantile_models = quantile_models
         self.spec: FeatureSpec | None = None
         self.boosters: dict[str, lgb.Booster] = {}
+        self.shifts: dict[str, float] = {}
         self._history: pd.DataFrame | None = None
 
     def _params(self, objective: str, alpha: float | None = None) -> dict[str, Any]:
@@ -85,10 +91,10 @@ class LightGBMForecaster(Forecaster):
         return params
 
     @property
-    def quantiles(self) -> tuple[float, float]:
-        """Lower and upper quantile levels implied by :attr:`level`."""
+    def quantiles(self) -> dict[str, float]:
+        """Quantile level of each interval column, implied by :attr:`level`."""
         tail = (1.0 - self.level / 100.0) / 2.0
-        return tail, 1.0 - tail
+        return {"yhat_lo": tail, "yhat_p50": 0.5, "yhat_hi": 1.0 - tail}
 
     def _fit(self, history: pd.DataFrame) -> None:
         self._history = history
@@ -99,40 +105,84 @@ class LightGBMForecaster(Forecaster):
             categories=learn_categories(history),
             target_encoding=self.settings.target_encoding,
         )
+        self.boosters = self._train(history, self.spec, point=True)
+        self.shifts = {}
+        if self.quantile_models and self.settings.calibrate_intervals:
+            self.shifts = self._calibrate(history, self.spec)
+
+    def _train(
+        self, history: pd.DataFrame, spec: FeatureSpec, point: bool
+    ) -> dict[str, lgb.Booster]:
+        """Train the quantile models and, if ``point``, the point model on ``history``."""
         horizons = training_horizons(len(history), self.horizon, self.seed)
-        feats = build_features(history, self.spec, horizons)
+        feats = build_features(history, spec, horizons)
         # Rows without even the shortest lag carry almost no signal; drop them.
         train = feats[feats[f"lag_{min(self.settings.lags)}"].notna()]
-        x, y = train[self.spec.feature_names], train[Y]
+        x, y = train[spec.feature_names], train[Y]
         logger.info("Training LightGBM on %d rows x %d features", len(x), x.shape[1])
-        lo, hi = self.quantiles
-        objectives: dict[str, tuple[str, float | None, int]] = {
-            "yhat": (self.settings.objective, None, self.settings.n_estimators),
-        }
+        objectives: dict[str, tuple[str, float | None, int]] = {}
+        if point:
+            objectives["yhat"] = (self.settings.objective, None, self.settings.n_estimators)
         if self.quantile_models:
-            objectives["yhat_lo"] = ("quantile", lo, max(1, self.settings.n_estimators // 2))
-            objectives["yhat_hi"] = ("quantile", hi, max(1, self.settings.n_estimators // 2))
+            for key, tau in self.quantiles.items():
+                objectives[key] = ("quantile", tau, max(1, self.settings.n_estimators // 2))
+        boosters = {}
         for key, (objective, alpha, rounds) in objectives.items():
             dataset = lgb.Dataset(x, label=y, free_raw_data=False)
-            self.boosters[key] = lgb.train(
+            boosters[key] = lgb.train(
                 self._params(objective, alpha), dataset, num_boost_round=rounds
             )
+        return boosters
+
+    def _calibrate(self, history: pd.DataFrame, spec: FeatureSpec) -> dict[str, float]:
+        """Conformal shift of each quantile, measured on the last ``horizon`` days of history."""
+        cutoff = history[DS].max() - pd.Timedelta(days=self.horizon)
+        train, window = split_at(history, cutoff, self.horizon)
+        days = (cutoff - history[DS].min()).days + 1
+        if days <= min(self.settings.lags):
+            raise ValueError(
+                f"history is too short to calibrate intervals: {max(days, 0)} days remain after "
+                f"holding out {self.horizon}, but the shortest lag is {min(self.settings.lags)}"
+            )
+        raw = self._forecast(self._train(train, spec, point=False), spec, train, window)
+        raw = raw.merge(window[[UNIQUE_ID, DS, Y]], on=[UNIQUE_ID, DS], validate="one_to_one")
+        y = raw[Y].to_numpy(dtype="float64")
+        scale = interval_scale(raw["yhat_lo"].to_numpy(), raw["yhat_hi"].to_numpy())
+        shifts = {
+            key: conformal_shift(y, raw[key].to_numpy(), scale, tau)
+            for key, tau in self.quantiles.items()
+        }
+        logger.info("Conformal shifts (share of interval width + 1 unit): %s", shifts)
+        return shifts
 
     def _predict(self, future: pd.DataFrame) -> pd.DataFrame:
         assert self._history is not None
         assert self.spec is not None
         window_length(future)
-        frame = pd.concat([self._history, future.assign(**{Y: float("nan")})], ignore_index=True)
-        frame = frame.sort_values([UNIQUE_ID, DS]).reset_index(drop=True)
-        cutoff = self._history[DS].max()
-        feats = build_features(frame, self.spec, forecast_horizons(frame, cutoff))
-        rows = feats.merge(future[[UNIQUE_ID, DS]], on=[UNIQUE_ID, DS], how="inner")
-        x = rows[self.spec.feature_names]
-        out = rows[[UNIQUE_ID, DS]].copy()
-        for key, booster in self.boosters.items():
-            out[key] = np.asarray(booster.predict(x), dtype="float64")
+        out = self._forecast(self.boosters, self.spec, self._history, future)
         if not self.quantile_models:
-            out["yhat_lo"] = out["yhat_hi"] = out["yhat"]
+            return out.assign(yhat_lo=out["yhat"], yhat_p50=out["yhat"], yhat_hi=out["yhat"])
+        scale = interval_scale(out["yhat_lo"].to_numpy(), out["yhat_hi"].to_numpy())
+        for key, shift in self.shifts.items():
+            out[key] += shift * scale
+        return out
+
+    def _forecast(
+        self,
+        boosters: dict[str, lgb.Booster],
+        spec: FeatureSpec,
+        history: pd.DataFrame,
+        future: pd.DataFrame,
+    ) -> pd.DataFrame:
+        """Uncalibrated, non-negative output of every booster for the rows of ``future``."""
+        frame = pd.concat([history, future.assign(**{Y: float("nan")})], ignore_index=True)
+        frame = frame.sort_values([UNIQUE_ID, DS]).reset_index(drop=True)
+        feats = build_features(frame, spec, forecast_horizons(frame, history[DS].max()))
+        rows = feats.merge(future[[UNIQUE_ID, DS]], on=[UNIQUE_ID, DS], how="inner")
+        x = rows[spec.feature_names]
+        out = rows[[UNIQUE_ID, DS]].copy()
+        for key, booster in boosters.items():
+            out[key] = np.clip(np.asarray(booster.predict(x), dtype="float64"), 0.0, None)
         return out
 
     def params(self) -> dict[str, object]:

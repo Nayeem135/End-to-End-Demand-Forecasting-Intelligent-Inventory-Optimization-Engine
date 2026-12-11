@@ -85,6 +85,7 @@ class StatsForecastModel(Forecaster):
                 f"{alias}-hi-{self.level}": "yhat_hi",
             }
         )
+        fc["yhat_p50"] = fc["yhat"]  # these intervals are symmetric around the point forecast
         fc[DS] = pd.to_datetime(fc[DS])
         return pd.DataFrame(fc)
 

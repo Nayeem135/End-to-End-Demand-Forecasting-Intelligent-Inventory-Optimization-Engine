@@ -1,4 +1,9 @@
-"""Optimisation stage: inventory policies + simulation on the held-out test period."""
+"""Optimisation stage: inventory policies + simulation on the held-out test period.
+
+Besides the headline simulation at the configured parameters it produces the cost /
+service-level sweep, a comparison of replenishment rules and service-level methods, and
+a Monte Carlo study with random supplier lead times.
+"""
 
 from __future__ import annotations
 
@@ -9,10 +14,13 @@ import pandas as pd
 
 from demand_engine.config import Settings
 from demand_engine.data.schema import DS
+from demand_engine.optimization.montecarlo import MonteCarloResult, paired_saving, run_monte_carlo
 from demand_engine.optimization.scenario import (
+    POLICY_VARIANTS,
     ScenarioResult,
     SimulationInputs,
     build_inputs,
+    compare_variants,
     run_scenario,
     sensitivity,
 )
@@ -26,11 +34,13 @@ SERVICE_LEVEL_GRID = [0.80, 0.85, 0.90, 0.95, 0.97, 0.99]
 
 @dataclass(frozen=True)
 class OptimizationOutput:
-    """Simulation results at the configured parameters plus the sensitivity sweep."""
+    """Simulation results at the configured parameters plus the supporting studies."""
 
     inputs: SimulationInputs
     result: ScenarioResult
     sensitivity: pd.DataFrame
+    policy_comparison: pd.DataFrame
+    monte_carlo: MonteCarloResult
 
 
 def simulation_inputs(df: pd.DataFrame, fc: ForecastingOutput) -> SimulationInputs:
@@ -50,7 +60,7 @@ def simulation_inputs(df: pd.DataFrame, fc: ForecastingOutput) -> SimulationInpu
 def run_optimization(
     df: pd.DataFrame, fc: ForecastingOutput, settings: Settings
 ) -> OptimizationOutput:
-    """Simulate all policies and the service-level sensitivity curve."""
+    """Simulate all policies, the service-level curve, the rule comparison and Monte Carlo."""
     inputs = simulation_inputs(df, fc)
     result = run_scenario(inputs, settings.inventory)
     port = result.portfolio.set_index("policy")
@@ -63,4 +73,30 @@ def run_optimization(
         cell(port, "forecast_driven", "fill_rate"),
     )
     sens = sensitivity(inputs, settings.inventory, SERVICE_LEVEL_GRID)
-    return OptimizationOutput(inputs=inputs, result=result, sensitivity=sens)
+    comparison = compare_variants(inputs, settings.inventory, POLICY_VARIANTS)
+    mc_settings = settings.monte_carlo
+    monte_carlo = run_monte_carlo(
+        inputs,
+        settings.inventory,
+        mc_settings.replications,
+        mc_settings.lead_time_std_days,
+        settings.seed,
+    )
+    saving = paired_saving(monte_carlo.replications)
+    logger.info(
+        "Monte Carlo (%d replications, lead-time std %.1f days): ML saves %.2f%% vs MA on "
+        "average (90%% interval %.2f%% .. %.2f%%), cheaper in %.0f%% of replications",
+        mc_settings.replications,
+        mc_settings.lead_time_std_days,
+        saving["mean"],
+        saving["lo"],
+        saving["hi"],
+        100 * saving["share_cheaper"],
+    )
+    return OptimizationOutput(
+        inputs=inputs,
+        result=result,
+        sensitivity=sens,
+        policy_comparison=comparison,
+        monte_carlo=monte_carlo,
+    )

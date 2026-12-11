@@ -25,7 +25,7 @@ CALENDAR_COLUMNS: Final = (
 )
 LONG_COLUMNS: Final = (UNIQUE_ID, *ID_COLUMNS, DS, Y, PRICE, *CALENDAR_COLUMNS)
 
-FORECAST_COLUMNS: Final = (UNIQUE_ID, DS, "yhat", "yhat_lo", "yhat_hi")
+FORECAST_COLUMNS: Final = (UNIQUE_ID, DS, "yhat", "yhat_lo", "yhat_p50", "yhat_hi")
 
 SALES_FILE: Final = "sales_train_evaluation.csv"
 CALENDAR_FILE: Final = "calendar.csv"

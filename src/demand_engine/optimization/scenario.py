@@ -12,7 +12,10 @@ from demand_engine.config import InventorySettings
 from demand_engine.data.schema import DS, PRICE, UNIQUE_ID, Y
 from demand_engine.optimization.formulas import daily_holding_cost, protection_days, safety_stock
 from demand_engine.optimization.policies import (
+    cycle_days,
     forecast_policy,
+    forward_sum,
+    newsvendor_service_levels,
     order_quantity,
     rule_of_thumb_policy,
     window_mean,
@@ -25,6 +28,22 @@ logger = logging.getLogger(__name__)
 
 BASELINE_POLICY = "rule_of_thumb"
 POLICY_NAMES = ("rule_of_thumb", "ma_safety_stock", "forecast_driven")
+
+# Replenishment rules compared on the same demand, costs and forecasts (the pipeline's
+# ``policy_comparison`` study, shown in this order by the API). Each variant fixes its own
+# review period and service-level method, so its label is always accurate.
+POLICY_VARIANTS: dict[str, dict[str, float | int | str]] = {
+    "(s, Q), daily review": {
+        "policy_type": "sQ", "review_period_days": 1, "service_level_method": "target"},
+    "(s, S), daily review": {
+        "policy_type": "sS", "review_period_days": 1, "service_level_method": "target"},
+    "(R, S), weekly review": {
+        "policy_type": "RS", "review_period_days": 7, "service_level_method": "target"},
+    "(R, S), review every 28 days": {
+        "policy_type": "RS", "review_period_days": 28, "service_level_method": "target"},
+    "(s, Q), newsvendor service levels": {
+        "policy_type": "sQ", "review_period_days": 1, "service_level_method": "newsvendor"},
+}  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -60,6 +79,31 @@ class SimulationInputs:
     champion_errors: pd.DataFrame
     baseline_errors: pd.DataFrame
     champion: str
+
+
+@dataclass(frozen=True)
+class PolicyPlan:
+    """The three policies for one parameter set, with the inputs the simulator needs.
+
+    Attributes:
+        params: Inventory parameters the policies were built for.
+        policies: Policy per name (see :data:`POLICY_NAMES`).
+        costs: Per-series cost model.
+        initial_on_hand: Common starting stock per series (units).
+        lot_size: EOQ per series (units), shared by the optimised policies.
+        service_level: Target cycle service level, one value or one per series.
+        champion_bias: Champion's mean cumulative error over the protection period.
+        champion_sigma: Champion's std of that error (units).
+    """
+
+    params: InventorySettings
+    policies: dict[str, Policy]
+    costs: CostModel
+    initial_on_hand: FloatArray
+    lot_size: FloatArray
+    service_level: float | FloatArray
+    champion_bias: FloatArray
+    champion_sigma: FloatArray
 
 
 @dataclass(frozen=True)
@@ -204,8 +248,34 @@ def error_stats(
     return filled["bias"].to_numpy(dtype="float64"), filled["sigma"].to_numpy(dtype="float64")
 
 
-def run_scenario(inputs: SimulationInputs, params: InventorySettings) -> ScenarioResult:
-    """Build all three policies for ``params`` and simulate them on actual demand."""
+def service_levels(
+    params: InventorySettings, costs: CostModel, lot_size: FloatArray, daily_demand: FloatArray
+) -> float | FloatArray:
+    """Target cycle service level: the configured value, or the newsvendor level per series.
+
+    Args:
+        params: Inventory parameters (``service_level_method``, ``policy_type``, review period).
+        costs: Cost model (stockout and daily holding cost per unit).
+        lot_size: EOQ per series (units).
+        daily_demand: Long-run demand rate per series (units/day), used for the cycle length.
+    """
+    if params.service_level_method == "target":
+        return params.service_level
+    cycle = cycle_days(params.policy_type, lot_size, daily_demand, params.review_period_days)
+    return newsvendor_service_levels(costs.stockout_per_unit, costs.holding_per_unit_day, cycle)
+
+
+def build_policies(
+    inputs: SimulationInputs, params: InventorySettings, lead_time_std: float = 0.0
+) -> PolicyPlan:
+    """Build all three policies for ``params``.
+
+    Args:
+        inputs: Aligned simulator inputs.
+        params: Inventory parameters.
+        lead_time_std: Std of the supplier lead time in days, allowed for in the safety
+            stock of the optimised policies (0 = the planned lead time is certain).
+    """
     p_days = protection_days(params.lead_time_days, params.review_period_days)
     annual_holding = inputs.price * params.holding_cost_rate
     costs = CostModel(
@@ -216,10 +286,20 @@ def run_scenario(inputs: SimulationInputs, params: InventorySettings) -> Scenari
     bias_champion, sigma_champion = error_stats(inputs.champion_errors, p_days, inputs.unique_ids)
     bias_baseline, sigma_baseline = error_stats(inputs.baseline_errors, p_days, inputs.unique_ids)
     lot_size = order_quantity(inputs.long_run_mean, params.ordering_cost, annual_holding)
+    level = service_levels(params, costs, lot_size, inputs.long_run_mean)
 
-    def sq_policy(name: str, forecast: FloatArray, bias: FloatArray, sigma: FloatArray) -> Policy:
+    def optimised(name: str, forecast: FloatArray, bias: FloatArray, sigma: FloatArray) -> Policy:
         return forecast_policy(
-            name, forecast, inputs.window_id, bias, sigma, p_days, params.service_level, lot_size
+            name,
+            forecast,
+            inputs.window_id,
+            bias,
+            sigma,
+            p_days,
+            level,
+            lot_size,
+            policy_type=params.policy_type,
+            lead_time_std=lead_time_std,
         )
 
     policies = {
@@ -228,29 +308,66 @@ def run_scenario(inputs: SimulationInputs, params: InventorySettings) -> Scenari
             params.lead_time_days,
             params.baseline_cover_days,
         ),
-        "ma_safety_stock": sq_policy(
+        "ma_safety_stock": optimised(
             "ma_safety_stock", inputs.baseline_forecast, bias_baseline, sigma_baseline
         ),
-        "forecast_driven": sq_policy(
+        "forecast_driven": optimised(
             "forecast_driven", inputs.champion_forecast, bias_champion, sigma_champion
         ),
     }
-    initial = np.round(inputs.hist_mean * params.initial_cover_days)
+    return PolicyPlan(
+        params=params,
+        policies=policies,
+        costs=costs,
+        initial_on_hand=np.round(inputs.hist_mean * params.initial_cover_days),
+        lot_size=lot_size,
+        service_level=level,
+        champion_bias=bias_champion,
+        champion_sigma=sigma_champion,
+    )
+
+
+def run_scenario(inputs: SimulationInputs, params: InventorySettings) -> ScenarioResult:
+    """Build all three policies for ``params`` and simulate them on actual demand."""
+    plan = build_policies(inputs, params)
     outputs = {
         name: simulate(
             inputs.demand,
             policy,
-            costs,
+            plan.costs,
             params.lead_time_days,
             params.review_period_days,
-            initial,
+            plan.initial_on_hand,
             inputs.unique_ids,
         )
-        for name, policy in policies.items()
+        for name, policy in plan.policies.items()
     }
     portfolio = portfolio_summary(outputs, inputs.price)
-    table = policy_table(inputs, policies["forecast_driven"], bias_champion, sigma_champion, params)
-    return ScenarioResult(params, outputs, policies, portfolio, table)
+    return ScenarioResult(params, outputs, plan.policies, portfolio, policy_table(inputs, plan))
+
+
+def compare_variants(
+    inputs: SimulationInputs,
+    params: InventorySettings,
+    variants: dict[str, dict[str, float | int | str]],
+) -> pd.DataFrame:
+    """Portfolio KPIs of every policy under each named parameter variant.
+
+    Args:
+        inputs: Aligned simulator inputs.
+        params: Base inventory parameters.
+        variants: Label -> parameter changes, e.g. ``{"(R, S) weekly": {"policy_type": "RS",
+            "review_period_days": 7}}``.
+
+    Returns:
+        :func:`portfolio_summary` rows with a leading ``variant`` column.
+    """
+    frames = [
+        run_scenario(inputs, replace_params(params, **changes)).portfolio.assign(variant=label)
+        for label, changes in variants.items()
+    ]
+    board = pd.concat(frames, ignore_index=True)
+    return board[["variant", *[c for c in board.columns if c != "variant"]]]
 
 
 def portfolio_summary(outputs: dict[str, SimulationOutput], price: FloatArray) -> pd.DataFrame:
@@ -268,6 +385,7 @@ def portfolio_summary(outputs: dict[str, SimulationOutput], price: FloatArray) -
                 "stockout_cost": float(s["stockout_cost"].sum()),
                 "fill_rate": 1.0 - float(s["units_lost"].sum()) / demanded if demanded > 0 else 1.0,
                 "stockout_day_rate": float(s["stockout_days"].sum()) / out.on_hand.size,
+                "avg_stockout_days": float(s["stockout_days"].mean()),
                 "avg_inventory_value": float((out.on_hand.mean(axis=1) * price).sum()),
                 "n_orders": int(s["n_orders"].sum()),
             }
@@ -278,28 +396,34 @@ def portfolio_summary(outputs: dict[str, SimulationOutput], price: FloatArray) -
     return df.reset_index()
 
 
-def policy_table(
-    inputs: SimulationInputs,
-    policy: Policy,
-    bias: FloatArray,
-    sigma: FloatArray,
-    params: InventorySettings,
-) -> pd.DataFrame:
-    """Per-series recommendation for the first test day (what a planner would see).
+def policy_table(inputs: SimulationInputs, plan: PolicyPlan) -> pd.DataFrame:
+    """Per-series recommendation of the forecast-driven policy for the first test day.
 
     ``safety_stock`` is the full buffer above the forecast: bias correction + ``z * sigma``.
+    ``reorder_point`` is the level that triggers an order (the order-up-to level ``S`` for
+    (R, S)); ``order_quantity`` is the EOQ lot for (s, Q) and (s, S) (``S - s``) and the
+    forecast demand of one review period, i.e. the typical order, for (R, S).
     """
+    params = plan.params
+    policy = plan.policies["forecast_driven"]
+    if params.policy_type == "RS":
+        days = params.review_period_days
+        order_size = forward_sum(inputs.champion_forecast, days, inputs.window_id)[:, 0]
+    else:
+        order_size = plan.lot_size
     return pd.DataFrame(
         {
             UNIQUE_ID: inputs.unique_ids,
             "mean_daily_forecast": inputs.champion_forecast.mean(axis=1),
-            "forecast_bias": bias,
-            "sigma_protection": sigma,
-            "safety_stock": bias + safety_stock(sigma, params.service_level),
+            "forecast_bias": plan.champion_bias,
+            "sigma_protection": plan.champion_sigma,
+            "safety_stock": plan.champion_bias
+            + safety_stock(plan.champion_sigma, plan.service_level),
             "reorder_point": policy.reorder_point[:, 0],
-            "order_quantity": policy.quantity[:, 0],
-            "service_level": params.service_level,
+            "order_quantity": order_size,
+            "service_level": plan.service_level,
             "lead_time_days": params.lead_time_days,
+            "policy_type": params.policy_type,
         }
     )
 
@@ -310,12 +434,13 @@ def sensitivity(
     """Cost / fill-rate trade-off curve across target service levels for every policy."""
     frames = []
     for level in service_levels:
-        result = run_scenario(inputs, replace_params(params, service_level=level))
+        target = replace_params(params, service_level=level, service_level_method="target")
+        result = run_scenario(inputs, target)
         frames.append(result.portfolio.assign(service_level=level))
     return pd.concat(frames, ignore_index=True)
 
 
-def replace_params(params: InventorySettings, **changes: float | int) -> InventorySettings:
+def replace_params(params: InventorySettings, **changes: float | int | str) -> InventorySettings:
     """Return validated parameters with some fields changed."""
     merged = params.model_dump() | changes
     return InventorySettings.model_validate(merged)

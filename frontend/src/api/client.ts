@@ -5,9 +5,11 @@ import type {
   ForecastResponse,
   Health,
   ModelScore,
+  MonteCarlo,
   Page,
   PolicyRow,
   Portfolio,
+  RuleVariant,
   RunSummary,
   SensitivityPoint,
   Series,
@@ -96,6 +98,8 @@ export const api = {
     request<Page<PolicyRow>>(`/api/inventory/policies${buildQuery({ ...filter })}`),
   portfolio: () => request<Portfolio[]>('/api/simulation/portfolio'),
   sensitivity: () => request<SensitivityPoint[]>('/api/simulation/sensitivity'),
+  policyComparison: () => request<RuleVariant[]>('/api/simulation/policy-comparison'),
+  monteCarlo: () => request<MonteCarlo>('/api/simulation/monte-carlo'),
   whatIf: (params: Partial<WhatIfParams>) =>
     request<WhatIfResponse>('/api/simulation/what-if', {
       method: 'POST',

@@ -16,7 +16,15 @@ import {
   YAxis,
 } from 'recharts'
 
-import type { ForecastResponse, ModelScore, PolicyName, Portfolio, SensitivityPoint, Trajectory } from '../api/types'
+import type {
+  ForecastResponse,
+  ModelScore,
+  PolicyName,
+  Portfolio,
+  RuleVariant,
+  SensitivityPoint,
+  Trajectory,
+} from '../api/types'
 import {
   formatCurrency,
   formatCurrencyCompact,
@@ -27,6 +35,7 @@ import {
   POLICY_COLORS,
   POLICY_LABELS,
 } from '../lib/format'
+import { histogram } from '../lib/histogram'
 
 const AXIS = { fontSize: 12, fill: '#64748b' }
 
@@ -181,6 +190,56 @@ export function HorizontalBarChart({
         <Bar dataKey="value" radius={[0, 4, 4, 0]}>
           {items.map((it) => (
             <Cell key={it.label} fill={signed ? (it.value >= 0 ? '#10b981' : '#f43f5e') : '#6366f1'} />
+          ))}
+        </Bar>
+      </BarChart>
+    </ResponsiveContainer>
+  )
+}
+
+/** Total cost of the given policies under each replenishment rule (horizontal grouped bars). */
+export function RuleCostChart({ variants, policies }: { variants: RuleVariant[]; policies: PolicyName[] }) {
+  const data = variants.map((v) => {
+    const row: Record<string, string | number> = { rule: v.variant }
+    for (const p of v.policies) row[p.policy] = p.total_cost
+    return row
+  })
+  return (
+    <ResponsiveContainer width="100%" height={Math.max(160, variants.length * 44 + 60)}>
+      <BarChart data={data} layout="vertical" margin={{ left: 8, right: 24 }}>
+        <CartesianGrid strokeDasharray="3 3" horizontal={false} />
+        <XAxis type="number" tick={AXIS} tickFormatter={(v: number) => formatCurrencyCompact(v)} />
+        <YAxis type="category" dataKey="rule" tick={AXIS} width={230} />
+        <Tooltip formatter={(v) => formatCurrency(Number(v))} />
+        <Legend />
+        {policies.map((p) => (
+          <Bar key={p} dataKey={p} name={POLICY_LABELS[p]} fill={POLICY_COLORS[p]} radius={[0, 4, 4, 0]} />
+        ))}
+      </BarChart>
+    </ResponsiveContainer>
+  )
+}
+
+/** Distribution of a per-replication saving (%): green bins are savings, red bins losses. */
+export function SavingHistogram({ savings }: { savings: number[] }) {
+  const data = histogram(savings, 20).map((b) => ({
+    label: `${formatNumber(b.x0, 2)} to ${formatNumber(b.x1, 2)}%`,
+    mid: (b.x0 + b.x1) / 2,
+    count: b.count,
+  }))
+  return (
+    <ResponsiveContainer width="100%" height={220}>
+      <BarChart data={data} margin={{ left: 0, right: 8 }} barCategoryGap={1}>
+        <CartesianGrid strokeDasharray="3 3" vertical={false} />
+        <XAxis dataKey="mid" tick={AXIS} tickFormatter={(v: number) => `${formatNumber(v, 1)}%`} />
+        <YAxis tick={AXIS} width={36} allowDecimals={false} />
+        <Tooltip
+          labelFormatter={(_, payload) => String(payload[0]?.payload.label ?? '')}
+          formatter={(v) => [String(v), 'replays']}
+        />
+        <Bar dataKey="count" radius={[3, 3, 0, 0]}>
+          {data.map((d) => (
+            <Cell key={d.label} fill={d.mid > 0 ? '#10b981' : '#f43f5e'} />
           ))}
         </Bar>
       </BarChart>

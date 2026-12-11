@@ -76,9 +76,9 @@ baseline."* Every number must be reproducible from one command.
 │   ├── types.py                  # FloatArray/IntArray aliases, typed `cell()` accessor
 │   ├── data/                     # loader, subset, transform, validation, quality, splits, synthetic
 │   ├── features/                 # calendar, price, lags (>= horizon), origin (horizon-aware), target_encoding, builder
-│   ├── models/                   # base (Forecaster contract), statistical, lgbm, registry
+│   ├── models/                   # base (Forecaster contract), statistical, lgbm, conformal, registry
 │   ├── evaluation/               # metrics, backtest (rolling origin), explain (SHAP)
-│   ├── optimization/             # formulas, uncertainty, policies, simulator, scenario
+│   ├── optimization/             # formulas, uncertainty, policies, simulator, scenario, montecarlo, report
 │   ├── api/                      # main (app factory), routes, schemas, repository, simulation_service
 │   │   └── db/                   # models, session, bulk (COPY), migrate, migrations/ (Alembic)
 │   └── pipelines/                # ingest, forecasting, optimize, run_all, artifacts, tracking, publish, cli
@@ -96,7 +96,7 @@ baseline."* Every number must be reproducible from one command.
 ## Core technical decisions (do not change silently)
 
 - **Forecaster interface**: `fit(history) -> self`, `predict(future) -> DataFrame[unique_id, ds,
-  yhat, yhat_lo, yhat_hi]`. The base class drops `y` from `future` and enforces the output
+  yhat, yhat_lo, yhat_p50, yhat_hi]` (mean, P10, P50, P90). The base class drops `y` from `future` and enforces the output
   contract, so models are interchangeable in backtests, the optimiser and the API.
 - **Horizon / protocol**: 28 days. Rolling origin: 3 validation folds (champion selection,
   error statistics) then 3 test windows (84 days; reporting + simulation only).
@@ -106,7 +106,8 @@ baseline."* Every number must be reproducible from one command.
   the whole feature matrix — keep these tests passing. Target encodings are expanding means
   up to `t - horizon`, off by default (no validation gain).
 - **Models**: naive, seasonal naive, moving average, Croston, TSB, ETS(A,N,A) via
-  statsforecast (conformal intervals); global LightGBM (Tweedie + P10/P90 quantile models).
+  statsforecast (conformal intervals); global LightGBM (Tweedie + P10/P50/P90 quantile models,
+  conformally calibrated on the last `horizon` days of training history).
 - **Metrics**: MAE, RMSE, bias, WAPE (pooled), sMAPE (0/0 := 0), RMSSE, revenue-weighted
   WRMSSE (headline), pinball, coverage. Leaderboards overall and per demand class
   (`leaderboard.md`); every model run, parameter and metric (incl. per fold / per class) in MLflow.
@@ -115,6 +116,11 @@ baseline."* Every number must be reproducible from one command.
 - **Inventory**: protection period `P = L + R - 1`. From validation folds, the P-day
   cumulative error gives `bias` and `sigma`; reorder point `s_t = forecast_P + bias + z*sigma`.
   Order size = EOQ of the long-run (last-year) demand rate, shared by the forecast policies.
+  Rule `INVENTORY__POLICY_TYPE` = sQ (default) / sS (S = s + Q) / RS (order up to s every R
+  days); service level = fixed target (default) or per-series newsvendor ratio Cu/(Cu + Co).
+- **Monte Carlo**: actual test demand replayed with lead times ~ N(L, sigma_L) (rounded,
+  >= 1 day), common random numbers across policies, seeded by `SEED`; sigma_L = 0 must
+  reproduce the deterministic replay exactly. Headline numbers stay the deterministic replay.
 - **No look-ahead in simulation**: on day t a policy uses only the forecast issued at the
   latest cut-off <= t; beyond its window a forecast repeats its final week.
 - **Fair comparison**: `ma_safety_stock` and `forecast_driven` are the identical policy fed
@@ -156,7 +162,7 @@ uv run mypy                                 # strict, configured in pyproject
 uv run pytest                               # unit + integration (embedded Postgres via pgserver)
 uv run pytest -m "not integration"          # fast unit tests only
 uv run demand-engine synthetic              # offline synthetic M5-format data (if no Kaggle data)
-uv run demand-engine run-all --no-publish   # ingest + forecast + optimise + simulate (~9 min default)
+uv run demand-engine run-all --no-publish   # ingest + forecast + optimise + simulate (~13 min default)
 uv run demand-engine demo                   # embedded Postgres + migrate + publish + API (+ dashboard)
 uv run demand-engine serve --dashboard frontend/dist   # API against DATABASE__URL
 docker compose up --build                   # db + api + dashboard (http://localhost:8080)

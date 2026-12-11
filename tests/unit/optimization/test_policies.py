@@ -1,13 +1,18 @@
 import numpy as np
 import pytest
+from scipy.stats import norm
 
 from demand_engine.optimization.policies import (
+    NEWSVENDOR_BOUNDS,
+    cycle_days,
     forecast_policy,
     forward_sum,
+    newsvendor_service_levels,
     order_quantity,
     rule_of_thumb_policy,
     window_mean,
 )
+from demand_engine.optimization.simulator import Policy
 
 ONE_WINDOW = np.zeros(4, dtype="int64")
 
@@ -80,3 +85,61 @@ def test_forecast_policy_safety_stock_scales_with_sigma() -> None:
     low = forecast_policy("x", fc, sigma=np.array([1.0]), service_level=0.9, **kwargs)
     high = forecast_policy("x", fc, sigma=np.array([1.0]), service_level=0.99, **kwargs)
     assert (high.reorder_point > low.reorder_point).all()
+
+
+def _flat_policy(rule: str, **kwargs: object) -> Policy:
+    """2 units/day forecast, protection 1 day, no bias, lot size 7."""
+    args: dict[str, object] = {
+        "name": "x",
+        "forecast": np.full((1, 4), 2.0),
+        "window_id": ONE_WINDOW,
+        "bias": np.zeros(1),
+        "sigma": np.zeros(1),
+        "protection": 1,
+        "service_level": 0.95,
+        "lot_size": np.array([7.0]),
+        "policy_type": rule,
+    }
+    args.update(kwargs)
+    return forecast_policy(**args)  # type: ignore[arg-type]
+
+
+def test_replenishment_rules_hand_example() -> None:
+    # sigma = 0 -> level = forecast over the protection period = 2 units
+    sq, ss, rs = (_flat_policy(rule) for rule in ("sQ", "sS", "RS"))
+    assert (sq.kind, sq.reorder_point[0, 0], sq.quantity[0, 0]) == ("sQ", 2.0, 7.0)
+    assert (ss.kind, ss.reorder_point[0, 0], ss.quantity[0, 0]) == ("sS", 2.0, 9.0)  # S = s + Q
+    assert (rs.kind, rs.reorder_point[0, 0], rs.quantity[0, 0]) == ("sS", 2.0, 2.0)  # s = S
+
+
+def test_lead_time_spread_widens_the_safety_stock_hand_example() -> None:
+    # sigma 3; daily forecast 2 x lead-time std 2 = 4 -> combined sigma 5; z = 1 at 84.13 %
+    p = _flat_policy("sQ", sigma=np.array([3.0]), service_level=float(norm.cdf(1.0)),
+                     lead_time_std=2.0)  # fmt: skip
+    assert p.reorder_point[0, 0] == pytest.approx(2.0 + 1.0 * 5.0)
+
+
+def test_one_service_level_per_series() -> None:
+    p = _flat_policy(
+        "sQ",
+        forecast=np.full((2, 4), 2.0),
+        bias=np.zeros(2),
+        sigma=np.array([4.0, 4.0]),
+        service_level=np.array([0.5, norm.cdf(1.0)]),
+        lot_size=np.array([7.0, 7.0]),
+    )
+    assert p.reorder_point[:, 0] == pytest.approx([2.0, 2.0 + 4.0])  # z = 0 and z = 1
+
+
+def test_cycle_days_per_rule() -> None:
+    lot, demand = np.array([10.0, 5.0]), np.array([2.0, 0.0])
+    assert cycle_days("sQ", lot, demand, 1).tolist() == [5.0, np.inf]
+    assert cycle_days("sS", lot, demand, 1).tolist() == [5.0, np.inf]
+    assert cycle_days("RS", lot, demand, 7).tolist() == [7.0, 7.0]
+
+
+def test_newsvendor_service_levels_are_bounded() -> None:
+    cu = np.array([1.0, 1.0, 1.0])
+    out = newsvendor_service_levels(cu, np.array([0.01, 0.01, 1e-9]), np.array([np.inf, 10.0, 1.0]))
+    # never reorders -> floor 0.5; 1 / (1 + 0.1) = 0.909; almost free holding -> cap 0.999
+    assert out == pytest.approx([NEWSVENDOR_BOUNDS[0], 1 / 1.1, NEWSVENDOR_BOUNDS[1]])

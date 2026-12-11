@@ -173,6 +173,40 @@ def sensitivity(session: Session, run_id: str) -> Sequence[m.SensitivityPoint]:
     )
 
 
+def policy_comparison(session: Session, run_id: str) -> Sequence[m.PolicyComparisonResult]:
+    """Stored portfolio KPIs per replenishment-rule variant and policy (unordered).
+
+    Raises:
+        NotFoundError: If the run has no rule comparison.
+    """
+    stmt = select(m.PolicyComparisonResult).where(m.PolicyComparisonResult.run_id == run_id)
+    rows = session.execute(stmt).scalars().all()
+    if not rows:
+        raise NotFoundError(f"run '{run_id}' has no replenishment-rule comparison")
+    return rows
+
+
+def monte_carlo(session: Session, run_id: str) -> pd.DataFrame:
+    """Stored Monte Carlo replications (one row per replication and policy).
+
+    Raises:
+        NotFoundError: If the run has no Monte Carlo results.
+    """
+    t = m.MonteCarloResult
+    stmt = (
+        select(
+            t.replication, t.policy, t.total_cost, t.fill_rate, t.avg_stockout_days,
+            t.avg_inventory_value, t.n_orders,
+        )
+        .where(t.run_id == run_id)
+        .order_by(t.replication, t.policy)
+    )  # fmt: skip
+    frame = read_frame(session, stmt)
+    if frame.empty:
+        raise NotFoundError(f"run '{run_id}' has no Monte Carlo results")
+    return frame
+
+
 def feature_importance(
     session: Session, run_id: str, limit: int
 ) -> Sequence[m.FeatureImportanceRow]:

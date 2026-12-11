@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Path, Query
@@ -10,7 +11,7 @@ from sqlalchemy import text
 
 from demand_engine import __version__
 from demand_engine.api import repository as repo
-from demand_engine.api.db.models import PipelineRun
+from demand_engine.api.db.models import PipelineRun, PolicyComparisonResult
 from demand_engine.api.deps import RunIdDep, SessionDep, SimulationDep
 from demand_engine.api.schemas import (
     FeatureImportanceOut,
@@ -20,12 +21,18 @@ from demand_engine.api.schemas import (
     Headline,
     Health,
     HistoryPoint,
+    Interval,
     InventoryParams,
     ModelScoreOut,
+    MonteCarloOut,
+    MonteCarloPolicyOut,
+    PairedSavingOut,
     PolicyOut,
     PolicyPage,
     PolicyRow,
     PortfolioOut,
+    RulePolicyOut,
+    RuleVariantOut,
     RunSummary,
     SensitivityOut,
     SeriesDetail,
@@ -37,6 +44,13 @@ from demand_engine.api.schemas import (
     WhatIfRequest,
     WhatIfResponse,
 )
+from demand_engine.optimization.montecarlo import (
+    DEFAULT_INTERVAL,
+    paired_saving,
+    replication_savings,
+    summarize_replications,
+)
+from demand_engine.optimization.scenario import POLICY_NAMES, POLICY_VARIANTS
 
 router = APIRouter(prefix="/api")
 
@@ -170,7 +184,13 @@ def series_forecast(session: SessionDep, run_id: RunIdDep, unique_id: UniqueId) 
     grouped: dict[str, list[ForecastPoint]] = {}
     for row in repo.forecasts(session, run_id, unique_id):
         grouped.setdefault(row.model, []).append(
-            ForecastPoint(ds=row.ds, yhat=row.yhat, yhat_lo=row.yhat_lo, yhat_hi=row.yhat_hi)
+            ForecastPoint(
+                ds=row.ds,
+                yhat=row.yhat,
+                yhat_lo=row.yhat_lo,
+                yhat_hi=row.yhat_hi,
+                yhat_p50=row.yhat_p50,
+            )
         )
     return ForecastResponse(
         unique_id=unique_id,
@@ -259,6 +279,69 @@ def simulation_portfolio(session: SessionDep, run_id: RunIdDep) -> list[Portfoli
 def simulation_sensitivity(session: SessionDep, run_id: RunIdDep) -> list[SensitivityOut]:
     """Cost / fill-rate trade-off across target service levels."""
     return [SensitivityOut.model_validate(r) for r in repo.sensitivity(session, run_id)]
+
+
+def _rule_variants(rows: Sequence[PolicyComparisonResult]) -> list[RuleVariantOut]:
+    """Group stored rows by variant: pipeline order of rules, dashboard order of policies."""
+    variant_rank = {name: i for i, name in enumerate(POLICY_VARIANTS)}
+    policy_rank = {name: i for i, name in enumerate(POLICY_NAMES)}
+    grouped: dict[str, list[PolicyComparisonResult]] = {}
+    for row in rows:
+        grouped.setdefault(row.variant, []).append(row)
+    out = []
+    for variant in sorted(grouped, key=lambda v: (variant_rank.get(v, len(variant_rank)), v)):
+        policies = sorted(
+            grouped[variant], key=lambda r: (policy_rank.get(r.policy, len(policy_rank)), r.policy)
+        )
+        cost = {r.policy: r.total_cost for r in policies}
+        ma, ml = cost.get("ma_safety_stock"), cost.get("forecast_driven")
+        saving = 100.0 * (ma - ml) / ma if ma is not None and ml is not None and ma > 0 else None
+        out.append(
+            RuleVariantOut(
+                variant=variant,
+                policies=[RulePolicyOut.model_validate(r) for r in policies],
+                ml_saving_vs_ma_pct=saving,
+            )
+        )
+    return out
+
+
+@router.get(
+    "/simulation/policy-comparison", response_model=list[RuleVariantOut], tags=["simulation"]
+)
+def simulation_policy_comparison(session: SessionDep, run_id: RunIdDep) -> list[RuleVariantOut]:
+    """Policies replayed under each replenishment rule ((s, Q), (s, S), (R, S), newsvendor)."""
+    return _rule_variants(repo.policy_comparison(session, run_id))
+
+
+@router.get("/simulation/monte-carlo", response_model=MonteCarloOut, tags=["simulation"])
+def simulation_monte_carlo(session: SessionDep, run_id: RunIdDep) -> MonteCarloOut:
+    """Policies under random supplier lead times: KPI means, 90 % ranges and paired saving."""
+    reps = repo.monte_carlo(session, run_id)
+    settings = repo.get_run(session, run_id).settings
+    rank = {name: i for i, name in enumerate(POLICY_NAMES)}  # dashboard order
+    summary = summarize_replications(reps, DEFAULT_INTERVAL).sort_values(
+        "policy", key=lambda p: p.map(rank)
+    )
+    policies = [
+        MonteCarloPolicyOut(
+            policy=str(row["policy"]),
+            **{
+                kpi: Interval(mean=row[f"{kpi}_mean"], lo=row[f"{kpi}_lo"], hi=row[f"{kpi}_hi"])
+                for kpi in ("total_cost", "fill_rate", "avg_stockout_days", "avg_inventory_value")
+            },
+        )
+        for row in summary.to_dict("records")
+    ]
+    return MonteCarloOut(
+        replications=int(reps["replication"].nunique()),
+        lead_time_days=int(settings["inventory"]["lead_time_days"]),
+        lead_time_std_days=float(settings["monte_carlo"]["lead_time_std_days"]),
+        interval=DEFAULT_INTERVAL,
+        policies=policies,
+        saving_vs_ma=PairedSavingOut(**paired_saving(reps, interval=DEFAULT_INTERVAL)),
+        savings_pct=[float(v) for v in replication_savings(reps)],
+    )
 
 
 @router.post("/simulation/what-if", response_model=WhatIfResponse, tags=["simulation"])

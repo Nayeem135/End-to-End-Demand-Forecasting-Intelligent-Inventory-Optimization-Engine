@@ -29,5 +29,6 @@ def test_price_features() -> None:
     assert set(PRICE_FEATURES) <= set(out.columns)
     assert out["price_change_7"].iloc[-1] == pytest.approx(-0.5)
     assert out["price_change_7"].iloc[0] == 0.0
-    assert out["price_norm"].mean() == pytest.approx(1.0)
+    # Mean price to date: 2.0 for the first seven days, then (7 * 2 + 1) / 8.
+    assert out["price_norm"].tolist() == pytest.approx([1.0] * 7 + [1.0 / 1.875])
     assert (out["price_rel_store_dept"] == 1.0).all()

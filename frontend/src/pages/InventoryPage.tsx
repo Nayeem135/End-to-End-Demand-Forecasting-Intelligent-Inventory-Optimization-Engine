@@ -3,7 +3,9 @@ import { useState } from 'react'
 import { api } from '../api/client'
 import type { PolicyName, PolicyRow } from '../api/types'
 import { InventoryChart } from '../components/charts'
+import { MonteCarloPanel } from '../components/MonteCarloPanel'
 import { PageHeader } from '../components/PageHeader'
+import { RuleComparisonPanel } from '../components/RuleComparisonPanel'
 import { SeriesFilters } from '../components/SeriesFilters'
 import { Card, Empty, ErrorState, Loading, Pagination } from '../components/ui'
 import { useApi, useDebounced } from '../hooks/useApi'
@@ -124,6 +126,12 @@ export function InventoryPage() {
         </div>
       </Card>
       <div className="mt-6">{selected && <SimulationPanel row={selected} />}</div>
+      <div className="mt-6">
+        <RuleComparisonPanel />
+      </div>
+      <div className="mt-6">
+        <MonteCarloPanel />
+      </div>
     </>
   )
 }

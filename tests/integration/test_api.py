@@ -1,7 +1,11 @@
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import Engine, delete
 
+from demand_engine.api.db.models import Base, MonteCarloResult, PolicyComparisonResult
+from demand_engine.optimization.scenario import POLICY_NAMES, POLICY_VARIANTS
 from demand_engine.pipelines.artifacts import RunArtifacts
+from demand_engine.pipelines.publish import publish_run
 
 pytestmark = pytest.mark.integration
 
@@ -90,6 +94,7 @@ def test_series_detail_forecast_simulation_explanation(client: TestClient) -> No
     assert set(fc["forecasts"]) == {fc["champion"], fc["baseline_model"]}
     first = fc["forecasts"][fc["champion"]][0]
     assert first["yhat_lo"] <= first["yhat"] <= first["yhat_hi"]
+    assert first["yhat_lo"] <= first["yhat_p50"] <= first["yhat_hi"]
     assert first["ds"] >= fc["test_start"]
 
     sim = client.get(f"/api/series/{uid}/simulation").json()
@@ -162,4 +167,80 @@ def test_what_if_validation(client: TestClient, body: dict[str, object]) -> None
 def test_openapi_documents_all_endpoints(client: TestClient) -> None:
     paths = client.get("/openapi.json").json()["paths"]
     assert "/api/simulation/what-if" in paths
+    assert "/api/simulation/monte-carlo" in paths
+    assert "/api/simulation/policy-comparison" in paths
     assert "/api/series/{unique_id}/forecast" in paths
+
+
+def test_monte_carlo_matches_stored_replications(
+    client: TestClient, published: RunArtifacts
+) -> None:
+    reps = published.load_frame("monte_carlo")
+    mc = client.get("/api/simulation/monte-carlo").json()
+    settings = published.load_json("manifest")["settings"]
+    assert mc["replications"] == reps["replication"].nunique()
+    assert mc["lead_time_days"] == settings["inventory"]["lead_time_days"]
+    assert mc["lead_time_std_days"] == settings["monte_carlo"]["lead_time_std_days"]
+    assert mc["interval"] == 0.9
+    by_policy = {p["policy"]: p for p in mc["policies"]}
+    assert list(by_policy) == ["rule_of_thumb", "ma_safety_stock", "forecast_driven"]
+    for policy, g in reps.groupby("policy"):
+        cost = by_policy[policy]["total_cost"]
+        assert cost["mean"] == pytest.approx(g["total_cost"].mean())
+        assert cost["lo"] <= cost["mean"] <= cost["hi"]
+    # paired saving, recomputed from the artifact
+    wide = reps.pivot(index="replication", columns="policy", values="total_cost")
+    saving = 100 * (wide["ma_safety_stock"] - wide["forecast_driven"]) / wide["ma_safety_stock"]
+    assert mc["savings_pct"] == pytest.approx(saving.tolist())
+    assert mc["saving_vs_ma"]["mean"] == pytest.approx(saving.mean())
+    assert mc["saving_vs_ma"]["share_cheaper"] == pytest.approx((saving > 0).mean())
+
+
+def test_policy_comparison_matches_artifact(client: TestClient, published: RunArtifacts) -> None:
+    stored = published.load_frame("policy_comparison")
+    rules = client.get("/api/simulation/policy-comparison").json()
+    assert [r["variant"] for r in rules] == list(POLICY_VARIANTS)  # the pipeline's order
+    for rule in rules:
+        part = stored[stored["variant"] == rule["variant"]].set_index("policy")
+        assert [p["policy"] for p in rule["policies"]] == list(POLICY_NAMES)
+        for p in rule["policies"]:
+            assert p["total_cost"] == pytest.approx(part.loc[p["policy"], "total_cost"])
+            assert p["avg_stockout_days"] == pytest.approx(
+                part.loc[p["policy"], "avg_stockout_days"]
+            )
+            assert p["n_orders"] == part.loc[p["policy"], "n_orders"]
+        ma, ml = (
+            part.loc["ma_safety_stock", "total_cost"],
+            part.loc["forecast_driven", "total_cost"],
+        )
+        assert rule["ml_saving_vs_ma_pct"] == pytest.approx(100 * (ma - ml) / ma)
+
+
+@pytest.mark.parametrize(
+    ("table", "path", "message"),
+    [
+        (MonteCarloResult, "/api/simulation/monte-carlo", "no Monte Carlo results"),
+        (
+            PolicyComparisonResult,
+            "/api/simulation/policy-comparison",
+            "no replenishment-rule comparison",
+        ),
+    ],
+)
+def test_missing_study_is_404(
+    client: TestClient,
+    engine: Engine,
+    published: RunArtifacts,
+    table: type[Base],
+    path: str,
+    message: str,
+) -> None:
+    with engine.begin() as conn:
+        conn.execute(delete(table))
+    try:
+        response = client.get(path)
+        assert response.status_code == 404
+        assert message in response.json()["detail"]
+    finally:
+        publish_run(engine, published)  # restore for the other tests
+    assert client.get(path).status_code == 200

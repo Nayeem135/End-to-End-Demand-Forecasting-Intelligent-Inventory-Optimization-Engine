@@ -24,6 +24,8 @@ ARTIFACT_TABLES: dict[str, str] = {
     "portfolio": "portfolio_results",
     "series_results": "series_results",
     "sensitivity": "sensitivity_points",
+    "policy_comparison": "policy_comparison_results",
+    "monte_carlo": "monte_carlo_results",
     "shap_global": "feature_importance",
     "shap_local": "shap_local",
 }

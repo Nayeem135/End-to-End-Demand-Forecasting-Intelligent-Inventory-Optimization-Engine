@@ -9,12 +9,15 @@ from sqlalchemy import Connection, Table
 
 
 def to_records(df: pd.DataFrame, table: Table) -> list[dict[str, Any]]:
-    """Select the table's columns as plain Python values (NaN -> None, datetimes -> dates)."""
+    """Select the table's columns as plain Python values (NaN -> None, datetimes -> dates).
+
+    Nullable columns may be absent from ``df`` (older artifacts) and are stored as NULL.
+    """
     cols = [c.name for c in table.columns]
-    missing = [c for c in cols if c not in df.columns]
+    missing = [c.name for c in table.columns if c.name not in df.columns and not c.nullable]
     if missing:
         raise ValueError(f"{table.name}: data frame lacks columns {missing}")
-    frame = df[cols].copy()
+    frame = df.reindex(columns=cols)
     for col in frame.columns:
         if pd.api.types.is_datetime64_any_dtype(frame[col]):
             frame[col] = frame[col].dt.date
