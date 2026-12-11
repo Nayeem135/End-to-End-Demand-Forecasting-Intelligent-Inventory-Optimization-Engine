@@ -13,19 +13,24 @@ served through a FastAPI backend and a React dashboard with a live what-if simul
 
 | | Rule of thumb | Moving avg + safety stock | **Forecast-driven (LightGBM)** |
 |---|---:|---:|---:|
-| Total simulated cost | $279,774 | $65,361 | **$65,126** |
+| Total simulated cost | $279,774 | $65,361 | **$64,524** |
 | Fill rate | 84.2 % | 98.6 % | **98.6 %** |
-| Orders placed | 14,674 | 3,083 | **3,073** |
+| Orders placed | 14,674 | 3,083 | **3,067** |
 
-* **Inventory optimisation saves 76.7 %** of total cost versus a typical min/max rule while
+* **Inventory optimisation saves 76.9 %** of total cost versus a typical min/max rule while
   lifting the fill rate from 84.2 % to 98.6 %.
 * **Better forecasts make the same policy cheaper at every target service level** — by
-  ≈ 5 % at an 80 % target, shrinking to 0.1–0.4 % at 95 % and above (0.4 % at the default).
+  ≈ 5 % at an 80 % target, shrinking to 0.7–1.3 % at 95 % and above (1.3 % at the default).
   Measured fairly: both policies are identical except for the forecast. At high targets the
   gain is within the run-to-run sensitivity of a single LightGBM fit, so the robust claim is
   the direction and the trend, not the exact decimal.
-* **LightGBM is the most accurate of seven models**: test WRMSSE 0.835 vs 0.865 (ETS) and
-  0.870 (moving average); 80 % prediction intervals cover 86.8 % of actuals.
+* **The gain holds under uncertain lead times**: in 200 Monte Carlo replays of the test
+  period with supplier lead times ~ N(7, 2) days, the forecast-driven policy is cheaper than
+  the moving average in 95.5 % of replications (mean saving 1.6 %, fill rate 98.6 % for both).
+  It is also cheaper under every replenishment rule tested: (s, Q), (s, S), (R, S) and
+  newsvendor service levels.
+* **LightGBM is the most accurate of seven models**: test WRMSSE 0.833 vs 0.865 (ETS) and
+  0.870 (moving average); 89.7 % of actuals fall at or below its P90 forecast (target 90 %).
 
 The full reasoning — including two evaluation pitfalls found and fixed along the way —
 is in [docs/methodology.md](docs/methodology.md).
@@ -45,10 +50,30 @@ the test cut-off, the moving-average baseline, and the SHAP drivers of that fore
 
 ![Forecast explorer](docs/screenshots/forecasts.png)
 
-**Inventory** — safety stock, reorder point and order quantity for every SKU-store, and
-the simulated day-by-day stock level of the selected item under each policy.
+**Inventory** — safety stock, reorder point and order quantity for every SKU-store, the
+simulated day-by-day stock level of the selected item under each policy, and the two
+studies below (full page).
 
 ![Inventory recommendations](docs/screenshots/inventory.png)
+
+*Replenishment rules* — the test period replayed under five ordering rules: (s, Q) with
+daily review (the headline policy), (s, S) with S = s + Q, (R, S) with weekly and 28-day
+review, and (s, Q) with a per-series newsvendor service level Cu / (Cu + Co). Within each
+rule the moving-average and forecast-driven policies are identical except for the forecast,
+so the last column isolates the value of the ML forecast: it is cheaper under every rule
+(0.6 % to 9.2 %). Served by `GET /api/simulation/policy-comparison`.
+
+![Replenishment-rule comparison](docs/screenshots/inventory_rules.png)
+
+*Robustness: random supplier lead times* — 200 Monte Carlo replays of the test period's
+actual demand with lead times ~ N(7, 2) days (rounded, at least 1 day). In each replay all
+three policies face the same lead times, so the saving is a paired comparison. The table
+shows the mean and the central 90 % of each KPI; the histogram shows the ML saving per
+replay (red bars: replays where the moving average was cheaper). The forecast-driven policy
+is cheaper in 95.5 % of replays, by 1.58 % on average. Served by
+`GET /api/simulation/monte-carlo`.
+
+![Monte Carlo robustness check](docs/screenshots/inventory_monte_carlo.png)
 
 **What-if** — every policy re-computed and the 12-week test period re-simulated live
 (here: supplier lead time raised from 7 to 14 days).
@@ -59,6 +84,13 @@ the simulated day-by-day stock level of the selected item under each policy.
 
 ![Model comparison](docs/screenshots/models.png)
 
+**Streamlit app** (`make app`, http://localhost:8501) — a lighter dashboard that reads the
+latest run's Parquet artifacts directly, with no database or API. Its Inventory tab shows the
+same two studies, computed with the same functions as the pipeline report
+(`inventory_report.md`), so every number matches the React dashboard.
+
+![Streamlit inventory tab](docs/screenshots/streamlit_inventory.png)
+
 ## What is inside
 
 | Layer | Highlights |
@@ -67,10 +99,10 @@ the simulated day-by-day stock level of the selected item under each policy.
 | **Features** | calendar, SNAP, events, relative prices; lags ≥ horizon plus horizon-aware *origin* features; leakage proven by tests |
 | **Models** | naive, seasonal naive, moving average, Croston, TSB, ETS (statsforecast, conformal intervals); global LightGBM (Tweedie + quantiles) |
 | **Evaluation** | rolling-origin backtesting (3 validation + 3 test windows), WRMSSE, RMSSE, MAE, bias, pinball, coverage; SHAP; MLflow tracking |
-| **Optimisation** | bias-corrected safety stock from measured lead-time errors, reorder points that follow the daily forecast, EOQ, vectorised lost-sales simulator, service-level sensitivity |
+| **Optimisation** | bias-corrected safety stock from measured lead-time errors, reorder points that follow the daily forecast, EOQ, (s, Q) / (s, S) / (R, S) rules, newsvendor service levels, vectorised lost-sales simulator, Monte Carlo over random lead times, service-level sensitivity |
 | **Serving** | PostgreSQL + SQLAlchemy 2 + Alembic, bulk `COPY` publishing, FastAPI with live what-if (< 1 s for ~2,000 series) |
 | **Dashboards** | React 19 + TypeScript + Tailwind + Recharts (overview, forecast explorer, inventory, what-if, models) and a Streamlit app over the same results |
-| **Engineering** | `mypy --strict`, ruff, 200+ tests incl. real-PostgreSQL integration, 97 % coverage, Docker Compose, GitHub Actions |
+| **Engineering** | `mypy --strict`, ruff, 300+ tests incl. real-PostgreSQL integration, 98 % coverage, Docker Compose, GitHub Actions |
 
 ## Quick start
 
@@ -91,7 +123,7 @@ in the same format.
 ```bash
 make setup        # uv sync, frontend build, git hooks
 make data         # data/raw M5 CSVs -> data/processed/sales.parquet
-make train        # 7 models + backtests + inventory simulation (~9 min) + leaderboard.md
+make train        # 7 models + backtests + inventory simulation (~13 min) + leaderboard.md
 make tune         # optional: Optuna tuning of LightGBM (15 trials, logged to MLflow)
 make run          # embedded PostgreSQL + publish + API & React dashboard on :8000
 make app          # alternative Streamlit dashboard on :8501 (no database needed)
