@@ -4,6 +4,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { AuthProvider } from './auth/AuthProvider'
 import { useAuth } from './auth/context'
 import { Layout } from './components/Layout'
+import { LandingPage } from './pages/LandingPage'
 import { LoginPage } from './pages/LoginPage'
 
 // Pages are code-split so the first screen loads only what it needs.
@@ -16,6 +17,7 @@ const ModelsPage = lazy(() => import('./pages/ModelsPage').then((m) => ({ defaul
 export function AppRoutes() {
   return (
     <Routes>
+      <Route path="about" element={<LandingPage />} />
       <Route element={<Layout />}>
         <Route index element={<OverviewPage />} />
         <Route path="forecasts" element={<ForecastsPage />} />
@@ -28,10 +30,21 @@ export function AppRoutes() {
   )
 }
 
-/** Every page needs a login; without a valid session the login screen is shown instead. */
+/** Without a session: the public front page, and a login screen for any dashboard address. */
+export function PublicRoutes() {
+  return (
+    <Routes>
+      <Route index element={<LandingPage />} />
+      <Route path="about" element={<LandingPage />} />
+      <Route path="*" element={<LoginPage />} />
+    </Routes>
+  )
+}
+
+/** Every dashboard page needs a login; after signing in, the address that was asked for is shown. */
 export function AuthGate() {
   const { user } = useAuth()
-  return user ? <AppRoutes /> : <LoginPage />
+  return user ? <AppRoutes /> : <PublicRoutes />
 }
 
 export default function App() {

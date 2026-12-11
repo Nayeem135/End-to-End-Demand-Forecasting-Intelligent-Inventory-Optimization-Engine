@@ -40,7 +40,25 @@ is in [docs/methodology.md](docs/methodology.md).
 Screenshots of the running React dashboard (`make run`, http://127.0.0.1:8000) on the
 results above, signed in as an analyst.
 
-**Sign-in** — every page needs an account (see [API access](#api-access)). A wrong password
+**Front page** — a first-time visitor lands on a public page that explains the whole
+project before asking for an account. It covers how it works (ingest → forecast → optimise →
+simulate), the five dashboard features with an illustration each, the latest results, the
+before/after benefits and who they help, the tech stack, reproducibility, and an FAQ. The
+sign-in form sits in the hero. The page makes no API calls until someone signs in, so the
+result tiles stay locked until then. Signed-in users see the live headline numbers of the
+latest run there, and reach the page from **About the project** in the sidebar (`/about`).
+
+![Front page](docs/screenshots/landing.png)
+
+<details>
+<summary>The whole front page</summary>
+
+![Whole front page](docs/screenshots/landing_full.png)
+
+</details>
+
+**Sign-in** — every dashboard page needs an account (see [API access](#api-access)); opening
+one without a session shows this screen, with a link back to the front page. A wrong password
 shows the API's message; after signing in the dashboard opens the page that was requested,
 stays signed in across a reload until the token expires (60 min by default), and returns
 here if the API rejects the token. The signed-in user and a **Log out** button sit at the top

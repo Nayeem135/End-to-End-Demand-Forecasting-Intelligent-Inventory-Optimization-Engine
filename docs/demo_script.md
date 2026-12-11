@@ -9,7 +9,8 @@ uv run demand-engine demo          # embedded PostgreSQL + API + dashboard on :8
 * `.env` must set `AUTH__ADMIN_PASSWORD` (and `AUTH__SECRET_KEY`); the log line "Created
   admin 'admin'" or no "No API users exist" warning confirms a login is possible.
 * Open `http://127.0.0.1:8000` (dashboard) and `http://127.0.0.1:8000/docs` (API) in two
-  tabs and sign in to both (dashboard form; **Authorize** in the API docs).
+  tabs and sign in to both (the form on the front page; **Authorize** in the API docs).
+  Signed in, the front page stays at `/about` (**About the project** in the sidebar).
 * Open `notebooks/02_results.ipynb` (already executed — no kernel needed to show it).
 * Open a terminal in the repo for the live test run.
 * **Fallback:** the pipeline results are stored as files in `artifacts/runs/<id>`; the demo
@@ -17,6 +18,8 @@ uv run demand-engine demo          # embedded PostgreSQL + API + dashboard on :8
   shows every number and chart.
 
 ## 1. The problem — 30 s
+
+Tell it on the front page (`/about`): hero, then scroll through *How it works*.
 
 "Retailers must decide every day *how much stock to hold* for thousands of products.
 Too little loses sales; too much ties up cash. This project forecasts demand for ~2,000
