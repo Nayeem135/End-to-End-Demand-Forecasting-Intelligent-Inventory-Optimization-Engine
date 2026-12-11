@@ -38,7 +38,15 @@ is in [docs/methodology.md](docs/methodology.md).
 ## Dashboard
 
 Screenshots of the running React dashboard (`make run`, http://127.0.0.1:8000) on the
-results above.
+results above, signed in as an analyst.
+
+**Sign-in** — every page needs an account (see [API access](#api-access)). A wrong password
+shows the API's message; after signing in the dashboard opens the page that was requested,
+stays signed in across a reload until the token expires (60 min by default), and returns
+here if the API rejects the token. The signed-in user and a **Log out** button sit at the top
+of the sidebar.
+
+![Sign-in page](docs/screenshots/login.png)
 
 **Overview** — headline savings, cost breakdown by policy, and the cost / service-level
 trade-off of the two optimised policies.
@@ -100,7 +108,7 @@ same two studies, computed with the same functions as the pipeline report
 | **Models** | naive, seasonal naive, moving average, Croston, TSB, ETS (statsforecast, conformal intervals); global LightGBM (Tweedie + quantiles) |
 | **Evaluation** | rolling-origin backtesting (3 validation + 3 test windows), WRMSSE, RMSSE, MAE, bias, pinball, coverage; SHAP; MLflow tracking |
 | **Optimisation** | bias-corrected safety stock from measured lead-time errors, reorder points that follow the daily forecast, EOQ, (s, Q) / (s, S) / (R, S) rules, newsvendor service levels, vectorised lost-sales simulator, Monte Carlo over random lead times, service-level sensitivity |
-| **Serving** | PostgreSQL + SQLAlchemy 2 + Alembic, bulk `COPY` publishing, FastAPI with live what-if (< 1 s for ~2,000 series) |
+| **Serving** | PostgreSQL + SQLAlchemy 2 + Alembic, bulk `COPY` publishing, FastAPI with live what-if (< 1 s for ~2,000 series), JWT login with admin / analyst roles, retraining as a background job |
 | **Dashboards** | React 19 + TypeScript + Tailwind + Recharts (overview, forecast explorer, inventory, what-if, models) and a Streamlit app over the same results |
 | **Engineering** | `mypy --strict`, ruff, 300+ tests incl. real-PostgreSQL integration, 98 % coverage, Docker Compose, GitHub Actions |
 
@@ -117,6 +125,11 @@ cd frontend && npm ci && npm run build && cd ..
 `sell_prices.csv`) from [Kaggle](https://www.kaggle.com/competitions/m5-forecasting-accuracy/data)
 into `data/raw/` — or run `uv run demand-engine synthetic` for a fully offline synthetic dataset
 in the same format.
+
+**Login.** The dashboard and the API need an account. Copy `.env.example` to `.env` and
+set `AUTH__ADMIN_PASSWORD` (at least 8 characters); the API creates that `admin` user when
+it starts. Also set `AUTH__SECRET_KEY` (at least 32 characters) so logins survive an API
+restart.
 
 ### Option A — no Docker (recommended for the laptop demo)
 
@@ -138,6 +151,37 @@ Without `make`, the same commands are `uv run demand-engine ingest | run | demo`
 docker compose --profile pipeline run --rm pipeline   # run the pipeline + publish
 make docker-up    # Postgres + API + dashboard (http://localhost:8080) + MLflow (http://localhost:5000)
 ```
+
+### API access
+
+Log in at `POST /api/auth/token` (or **Authorize** in http://127.0.0.1:8000/docs) and send
+the token as `Authorization: Bearer <token>`. Only `/api/health` and the login are public.
+
+| Role | Can |
+|---|---|
+| `analyst` | read every result (items and stores, forecasts with intervals, leaderboard, SHAP, inventory recommendations, simulation studies) and run what-if simulations |
+| `admin` | everything an analyst can, plus create users (`POST /api/auth/users`) and retrain |
+
+Retraining runs the whole pipeline in the background and publishes a new run:
+
+```bash
+TOKEN=$(curl -s -X POST localhost:8000/api/auth/token -d "username=admin&password=..." | jq -r .access_token)
+curl -X POST localhost:8000/api/jobs/retrain -H "Authorization: Bearer $TOKEN" \
+     -H "Content-Type: application/json" -d '{"n_items": 50}'   # 202 + job id (omit n_items for the full run)
+curl localhost:8000/api/jobs/1 -H "Authorization: Bearer $TOKEN"    # queued -> running -> succeeded / failed
+```
+
+One retraining job runs at a time (409 otherwise); the full default run takes about 13
+minutes. More accounts: `POST /api/auth/users` as admin, or
+`uv run demand-engine create-user NAME --role analyst`.
+
+The interactive API docs (http://127.0.0.1:8000/docs) list every endpoint with its schema;
+the padlock marks those that need a token, and **Authorize** logs in with the same
+username and password. Groups: `auth` (login, current user, user management), the result
+endpoints (runs, models, series, simulation, explainability, inventory) and `jobs`
+(retraining).
+
+![Interactive API docs](docs/screenshots/api_docs.png)
 
 ### Development
 
